@@ -3,6 +3,9 @@
 
   sudo harness-guard-apply            compile /etc/harness-guard/policy.toml, check, load
   harness-guard-apply --print [FILE]  only print the rules a policy compiles to (- reads stdin)
+  harness-guard-apply --verify        as anyone: does the kernel enforce what the files on disk
+                                      say, and are they what the policy compiles to? One line
+                                      per answer; exit status 0 yes, 1 no, 2 cannot tell
   harness-guard-apply --replace SHA256
                                       as root: install the policy read from stdin, then
                                       apply it; refused unless the current policy.toml
@@ -10,7 +13,9 @@
 
 Installed as /usr/sbin/harness-guard-apply. Each agent's rules go to
 /etc/apparmor.d/harness-guard/ID, which its profile includes. Replacing a loaded
-profile switches running processes to the new rules, so no restart is needed.
+profile switches running processes to the new rules, so no restart is needed. When
+loading fails, the previous files come back and are loaded again, so that disk and
+kernel never disagree; docs/decisions/0003-attestation.md says how --verify knows.
 """
 import difflib
 import fcntl
@@ -21,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from compression import zstd
 from pathlib import Path
 
 ETC = Path('/etc/harness-guard')
@@ -32,6 +38,9 @@ OUT = APPARMOR / 'harness-guard'
 TUNABLES = APPARMOR / 'tunables' / 'harness-guard'
 PARSER = '/usr/sbin/apparmor_parser'
 RECEIPTS = Path('/var/lib/harness-guard/receipts')
+# Every other profile is named by an agent (agents/*.toml).
+LAUNCHER = 'harness-guard-launcher'
+KERNEL = Path('/sys/kernel/security/apparmor/policy/profiles')
 # Profiles that attach to the vendor's own binary. A released agent must run as the
 # vendor shipped it, so its profile attaches there only while one of the listed agents
 # is guarded (has a receipt); otherwise to a path that never exists. Claude Desktop's
@@ -268,11 +277,43 @@ def load(text):
     return compile_policy(tomllib.loads(text), agents), agents
 
 
-def write_file(path, text):
-    new = path.with_name(f'.{path.name}.new')
-    new.write_text(text)
-    new.chmod(0o644)
-    new.replace(path)
+def put(files):
+    """Write each file (path -> bytes), or remove it (None). Those that are right already are
+    not touched, so putting files back needs nothing from a place that can't be written."""
+    for path, data in files.items():
+        if data is None:
+            path.unlink(missing_ok=True)
+            continue
+        if path.exists() and path.read_bytes() == data and path.stat().st_mode & 0o777 == 0o644:
+            continue
+        new = path.with_name(f'.{path.name}.new')
+        new.write_bytes(data)
+        new.chmod(0o644)
+        new.replace(path)
+
+
+def reload(profiles):
+    # -T: the parser would take a cached policy whenever the files are older than it, even if
+    # they changed, and files from a package are as old as their build.
+    subprocess.run([PARSER, '-r', '-T', '-W', *map(str, profiles)], check=True)
+
+
+def install(files, profiles):
+    """Write FILES and load PROFILES, or leave both as they were."""
+    before = {path: path.read_bytes() if path.exists() else None for path in files}
+    try:
+        put(files)
+        reload(profiles)
+    except BaseException:
+        print('harness-guard-apply: failed, so the previous policy is put back', file=sys.stderr)
+        try:
+            put(before)
+            if any(data is not None for data in before.values()):  # else none was ever loaded
+                reload(profiles)
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise PolicyError(f'putting it back failed too ({error}); compare with: '
+                              'harness-guard-apply --verify') from None
+        raise
 
 
 def apply(replace=None):
@@ -285,7 +326,7 @@ def apply(replace=None):
     if replace and hashlib.sha256(current).hexdigest() != replace[0]:
         raise PolicyError(f'{policy_file} changed since it was read; reload and try again')
     compiled, agents = load(replace[1] if replace else current.decode())
-    profiles = [APPARMOR / agents[a]['profile'] for a in compiled]
+    profiles = [APPARMOR / name for name in (LAUNCHER, *(agents[a]['profile'] for a in compiled))]
     tunables = tunables_text()
     for agent, text in compiled.items():
         old = (OUT / agent).read_text() if (OUT / agent).exists() else ''
@@ -299,24 +340,81 @@ def apply(replace=None):
             (Path(tmp) / 'harness-guard' / agent).write_text(text)
         for profile in profiles:  # the new rules must parse with every profile before any is loaded
             subprocess.run([PARSER, '-Q', '-K', '-I', tmp, '-I', str(APPARMOR), str(profile)], check=True)
-    if replace:  # checked above; keep the previous policy next to it
-        for path, data in ((policy_file.with_suffix('.toml.bak'), current),
-                           (policy_file, replace[1].encode())):
-            new = ETC / '.policy.toml.new'
-            new.write_bytes(data)
-            new.chmod(0o644)
-            new.replace(path)
-    write_file(TUNABLES, tunables)
     OUT.mkdir(mode=0o755, exist_ok=True)
-    for agent, text in compiled.items():
-        new = OUT / f'.{agent}.new'
-        new.write_text(text)
-        new.chmod(0o644)
-        new.replace(OUT / agent)
-    for stale in set(p.name for p in OUT.iterdir()) - set(compiled):
-        (OUT / stale).unlink()
-    subprocess.run([PARSER, '-r', '-W', *map(str, profiles)], check=True)
+    files = dict.fromkeys(OUT.iterdir())  # rules of an agent that is gone are removed
+    files |= {TUNABLES: tunables.encode(), **{OUT / a: text.encode() for a, text in compiled.items()}}
+    if replace:  # checked above; keep the previous policy next to it
+        files |= {policy_file.with_suffix('.toml.bak'): current, policy_file: replace[1].encode()}
+    install(files, profiles)
     print(f'Applied to running agents: {", ".join(compiled)}')
+
+
+class CannotTell(Exception):
+    pass
+
+
+def compiled_sha256(profile):
+    """SHA-256 of the policy that PROFILE and all it includes compile to now."""
+    result = subprocess.run([PARSER, '-Q', '-S', '-K', str(APPARMOR / profile)], capture_output=True, check=False)
+    if result.returncode:
+        raise PolicyError(result.stderr.decode(errors='replace').strip())
+    # An 8-byte header, then the policy as one zstd frame.
+    if result.stdout[8:12] != b'\x28\xb5\x2f\xfd':
+        raise CannotTell('apparmor_parser writes a format not known here')
+    return hashlib.sha256(zstd.decompress(result.stdout[8:])).hexdigest()
+
+
+def enforced(profile):
+    """The mode of the loaded PROFILE and the SHA-256 of the policy it was loaded from, both
+    from the kernel; None if it is not loaded."""
+    try:
+        for entry in KERNEL.iterdir():  # NAME.NUMBER
+            if entry.name.rpartition('.')[0] == profile:
+                return (entry / 'mode').read_text().strip(), (entry / 'raw_sha256').read_text().strip()
+    except OSError as error:
+        raise CannotTell(f'{error.filename}: {error.strerror}') from None
+    return None
+
+
+def verify():
+    failed, unknown = False, False
+
+    def fail(text):
+        nonlocal failed
+        failed = True
+        print(f'  FAIL  {text}')
+
+    fix = 'run: sudo harness-guard-apply'
+    try:
+        wanted = {OUT / agent: text for agent, text in load((ETC / 'policy.toml').read_text())[0].items()}
+        wanted[TUNABLES] = tunables_text()
+        found = {path: path.read_text() for path in (TUNABLES, *OUT.iterdir())}
+    except (OSError, PolicyError, tomllib.TOMLDecodeError) as error:
+        fail(f'{ETC}/policy.toml or its rules in {OUT}: {error}')
+    else:
+        if differ := sorted(str(p) for p in {*wanted, *found} if wanted.get(p) != found.get(p)):
+            fail(f'{", ".join(differ)}: not what the policy, owner and receipts compile to; {fix}')
+        else:
+            print(f'  ok    the rules in {OUT} are what policy.toml compiles to')
+    profiles = [tomllib.loads(p.read_text())['profile'] for p in sorted((ETC / 'agents').glob('*.toml'))]
+    for profile in (LAUNCHER, *profiles):
+        try:
+            on_disk, loaded = compiled_sha256(profile), enforced(profile)
+        except CannotTell as error:
+            unknown = True
+            print(f'  FAIL  {profile}: cannot tell whether the kernel enforces what is on disk ({error})')
+        except PolicyError as error:
+            fail(f'{profile} does not compile: {error}')
+        else:
+            if loaded is None:
+                fail(f'{profile} is not loaded; {fix}')
+            elif loaded[0] != 'enforce':
+                fail(f'{profile} is in {loaded[0]} mode, not enforcing')
+            elif loaded[1] != on_disk:
+                fail(f'{profile}: the kernel enforces something else than what is on disk; {fix}')
+            else:
+                print(f'  ok    {profile}: the kernel enforces exactly what is on disk ({on_disk[:12]})')
+    return 1 if failed else 2 if unknown else 0
 
 
 def main():
@@ -326,6 +424,8 @@ def main():
         compiled, _ = load(sys.stdin.read() if source == '-' else Path(source).read_text())
         for agent, text in compiled.items():
             print(f'== {agent}\n{text}')
+    elif args == ['--verify']:
+        sys.exit(verify())
     elif not args and os.geteuid() == 0:
         apply()
     elif (len(args) == 2 and args[0] == '--replace' and re.fullmatch('[0-9a-f]{64}', args[1])

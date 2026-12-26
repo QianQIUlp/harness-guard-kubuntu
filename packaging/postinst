@@ -113,9 +113,8 @@ configure)
 
     cleanup_legacy
 
-    # Compiles the policy into /etc/apparmor.d/harness-guard/ and loads the agent profiles.
+    # Compiles the policy into /etc/apparmor.d/harness-guard/ and loads every profile.
     /usr/sbin/harness-guard-apply
-    apparmor_parser -r -W /etc/apparmor.d/harness-guard-launcher
 
     /usr/sbin/harness-guard-setup guard --detected || {
         echo "harness-guard: some agents were not guarded (see above); guard them in the console's Settings." >&2

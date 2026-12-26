@@ -83,10 +83,8 @@ journalctl -k -b -q -g 'apparmor="DENIED".*profile="(claude-|agy-|antigravity-)'
 echo "policy:"
 [ "$(stat -c %u:%a /etc/harness-guard/policy.toml 2>/dev/null)" = 0:644 ] \
     && echo "  ok    /etc/harness-guard/policy.toml root-owned" || { echo "  FAIL  policy.toml missing or not root-owned 644"; status=1; }
-compiled=$(/usr/sbin/harness-guard-apply --print 2>&1)
-loaded=$(for f in /etc/apparmor.d/harness-guard/*; do printf '== %s\n%s\n\n' "${f##*/}" "$(cat "$f")"; done)
-[ "$compiled" = "$loaded" ] && echo "  ok    loaded rules match the policy" \
-    || { echo "  FAIL  policy changed or invalid; run: sudo harness-guard-apply"; status=1; }
+# Compiled again from the files on disk and compared with what the kernel has loaded.
+/usr/sbin/harness-guard-apply --verify || status=1
 
 echo "launcher:"
 # Only guarded agents go through the launcher; one you released runs as its vendor shipped it.
@@ -139,17 +137,6 @@ for spec in /etc/harness-guard/agents/*.toml; do
     exec=$(sed -n 's/^exec = "\([^"]*\)".*$/\1/p' "$spec" | sed "s|^~|$HOME|")
     [ -x "$exec" ] && echo "  ok    $agent runs $exec" \
         || { echo "  FAIL  $agent: $exec is missing (guard it again in the console's Settings)"; status=1; }
-done
-# A released agent must not stay confined by path without the launcher's settings
-# (Antigravity then can't even start); a guarded one must stay attached.
-for pair in claude-code:CLAUDE_CODE antigravity:ANTIGRAVITY; do
-    agent=${pair%%:*} var=${pair#*:}
-    case $agent in claude-code) is_guarded claude-code || is_guarded claude-desktop;; *) is_guarded "$agent";; esac \
-        && want=attached || want=released
-    line=$(grep "^@{HG_ATTACH_$var}=" /etc/apparmor.d/tunables/harness-guard 2>/dev/null)
-    case $line in *=/usr/libexec/harness-guard/released/*) have=released;; ?*) have=attached;; *) have=missing;; esac
-    [ "$have" = "$want" ] && echo "  ok    $agent's profile is $want by path" \
-        || { echo "  FAIL  $agent's profile is $have by path, not $want (run: sudo harness-guard-apply)"; status=1; }
 done
 [ "$(id -u)" = "$(sed -n 's/^uid = \([0-9]*\)$/\1/p' /etc/harness-guard/owner.toml)" ] \
     && grep -qxF "@{HG_HOME}=$HOME" /etc/apparmor.d/tunables/harness-guard 2>/dev/null \

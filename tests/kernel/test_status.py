@@ -5,11 +5,20 @@ import shutil
 import subprocess
 
 import pytest
-from conftest import AGENTS, ENV, HOME, sh
+from conftest import AGENTS, ENV, HOME, POLICY, sh
 
 APPLY, SETUP = '/usr/sbin/harness-guard-apply', '/usr/sbin/harness-guard-setup'
 CHECK = '/usr/libexec/harness-guard/check'
-AGY = AGENTS[2]
+PROFILES = ('harness-guard-launcher', *sorted(a.profile for a in AGENTS))
+CLAUDE, DESKTOP, AGY, ANTIGRAVITY = AGENTS
+
+
+def verify():
+    """--verify as this unprivileged user: its status, and its answer per profile."""
+    result = sh(f'{APPLY} --verify', check=False)
+    answers = {re.match('[a-z-]+', line[8:]).group(): line[2:6].strip() for line in result.stdout.splitlines()[1:]}
+    assert tuple(answers) == PROFILES, result.stdout + result.stderr
+    return result.returncode, answers
 
 
 def section(profile, output):
@@ -22,7 +31,88 @@ def restored():
     """The profile files and loaded profiles as they were, checked."""
     sh('sudo rm -rf /tmp/profiles && sudo cp -a /etc/apparmor.d /tmp/profiles')
     yield
-    sh(f'sudo cp -a /tmp/profiles/. /etc/apparmor.d/ && sudo {APPLY}')
+    sh(f'sudo cp -a /tmp/profiles/. /etc/apparmor.d/ && sudo {APPLY} && {APPLY} --verify')
+
+
+# Attestation
+
+@pytest.mark.parametrize('profile', PROFILES)
+def test_the_kernels_hash_is_that_of_the_compiled_files(profile):
+    """The fact --verify rests on, found out without its code."""
+    kernel = sh(f'cat /sys/kernel/security/apparmor/policy/profiles/{profile}.*/raw_sha256').stdout.strip()
+    disk = sh(f'apparmor_parser -Q -S -K /etc/apparmor.d/{profile} | tail -c +9 | zstd -dc | sha256sum').stdout
+    assert re.fullmatch('[0-9a-f]{64}', kernel) and disk.split()[0] == kernel
+
+
+def test_verify_confirms_what_the_package_loaded():
+    assert verify() == (0, dict.fromkeys(PROFILES, 'ok'))
+
+
+# agy-guard with one more rule, and the same installed the way a package does: with the time
+# it was built, which can be before the parser cached the policy it replaces.
+MORE = r"sed 's|^}|  /etc/shadow r,\n}|' /tmp/profiles/agy-guard > /tmp/agy-guard"
+OLDER = f'{MORE} && touch -d 2020-01-01 /tmp/agy-guard && sudo cp -p /tmp/agy-guard /etc/apparmor.d/agy-guard'
+
+
+@pytest.mark.parametrize('change', [
+    f'{MORE} && sudo apparmor_parser -r -K /tmp/agy-guard',                       # loaded from elsewhere
+    f'{MORE} && sudo cp /tmp/agy-guard /etc/apparmor.d/agy-guard',                # edited, not loaded
+    'sudo apparmor_parser -r -K -C /etc/apparmor.d/agy-guard',                    # complain mode
+    'sudo apparmor_parser -R /etc/apparmor.d/agy-guard',                          # not loaded
+    # The parser takes its cache, so a plain reload "succeeds" and the old policy stays.
+    f'{OLDER} && sudo apparmor_parser -r -W /etc/apparmor.d/agy-guard',
+], ids=['loaded-from-elsewhere', 'edited', 'complain', 'unloaded', 'stale-cache'])
+def test_verify_notices(restored, change):
+    sh(change)
+    assert verify() == (1, {**dict.fromkeys(PROFILES, 'ok'), 'agy-guard': 'FAIL'})
+
+
+def test_apply_does_not_take_a_stale_cache(restored):
+    sh(OLDER)
+    assert verify()[0] == 1
+    sh(f'sudo {APPLY}')
+    assert verify()[0] == 0
+
+
+def test_verify_notices_a_policy_that_was_not_applied():
+    original = POLICY.read_text()
+    try:
+        sh(f'sudo sed -i s/rwx/rx/ {POLICY}')
+        result = sh(f'{APPLY} --verify', check=False)
+        assert result.returncode == 1 and 'not what the policy, owner and receipts compile to' in result.stdout
+    finally:
+        (HOME / 'policy.orig').write_text(original)
+        sh(f'sudo cp ~/policy.orig {POLICY} && rm ~/policy.orig')
+    assert verify()[0] == 0
+
+
+def test_verify_cannot_tell_from_inside_a_guard():
+    """The guards deny the kernel's files, which must not read as agreement."""
+    result = CLAUDE.run(f'{APPLY} --verify')
+    assert result.returncode in (1, 2) and '  ok    agy-guard' not in result.stdout
+    assert 'agy-guard: cannot tell' in result.stdout or 'agy-guard does not compile' in result.stdout
+
+
+def test_a_policy_the_kernel_refuses_changes_nothing(restored, policy):
+    """The parser accepts the new policy, then fails after the first two profiles are
+    loaded: disk and kernel both go back."""
+    files = f'sudo cat /etc/apparmor.d/harness-guard/* /etc/apparmor.d/tunables/harness-guard {POLICY}'
+    before = sh(files).stdout
+    real = '/usr/sbin/apparmor_parser'
+    sh(f'sudo mv {real} {real}.real')
+    try:
+        (HOME / 'parser').write_text(f'''#!/bin/sh
+case $1 in -r) [ ! -e /tmp/refuse ] || {{ rm /tmp/refuse; shift 3; {real}.real -r -K "$1" "$2"; exit 1; }};; esac
+exec {real}.real "$@"
+''')
+        sh(f'sudo install -m 755 ~/parser {real} && rm ~/parser && sudo touch /tmp/refuse')
+        result = policy(POLICY.read_text().replace('"rwx"', '"rx"'))
+        assert result.returncode != 0 and 'the previous policy is put back' in result.stderr
+        assert not sh('ls /tmp/refuse', check=False).stdout
+    finally:
+        sh(f'sudo mv {real}.real {real}')
+    assert sh(files).stdout == before
+    assert verify()[0] == 0
 
 
 # The check
@@ -73,7 +163,8 @@ def test_the_check_does_not_vouch_for_what_is_not_there():
         ssh.mkdir()
         assert f'  ok    listing {ssh} denied' in section('agy-guard', sh(CHECK, check=False).stdout)
     finally:
-        ssh.rmdir()
+        if ssh.exists():
+            ssh.rmdir()
         if away.exists():
             away.rename(ssh)
 
@@ -96,7 +187,10 @@ profile agy-guard flags=(attach_disconnected) {
     now = section('agy-guard', result.stdout)
     assert result.returncode == 1 and '  ok    enforcing' in now
     assert not [line for line in now if line.endswith(' denied')]
-    assert {f'  FAIL  {what} is allowed' for what in denied} <= set(now)
+    # no_new_privs still makes sudo useless, which is not the refusal the check asks for.
+    assert '  FAIL  starting sudo: failed, but was not refused' in '\n'.join(now)
+    assert {f'  FAIL  {what} is allowed' for what in denied if what != 'starting sudo'} <= set(now)
+    assert '  FAIL  agy-guard: the kernel enforces something else' in result.stdout
 
 
 # Guarding
