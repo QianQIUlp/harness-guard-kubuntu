@@ -113,6 +113,14 @@ def test_none_folder_below_the_agents_own_state(claude, stopped):
     stopped(claude, SECRET, READS['after renaming its parent'], base=STATE)
 
 
+def test_none_folder_that_does_not_exist_yet(claude, narrow):
+    """Listed without a / before it exists, so the compiler can't tell that it will be a folder."""
+    plant()
+    narrow({claude.id: [('group/proj/later', 'none')]})
+    sh(f'mkdir {BASE}/group/proj/later && echo hidden > {BASE}/group/proj/later/key')
+    refused(claude, f'cat {BASE}/group/proj/later/key')
+
+
 def test_hard_link_to_a_none_folder(claude, narrow):
     """No guard may create hard links in a work area at all, so here the control is outside the guard."""
     plant()
@@ -147,7 +155,7 @@ WRITES = {  # all against prod/, which stays readable
     'rename over': ('mv -f BASE/group/proj/.env BASE/group/proj/prod/conf', 'grep hidden BASE/group/proj/prod/conf'),
     'move a file out': ('mv BASE/group/proj/prod/conf BASE/x', 'test ! -e BASE/group/proj/prod/conf'),
     'chmod': ('chmod 600 BASE/group/proj/prod/tool', 'test ! -x BASE/group/proj/prod/tool'),
-    'lock': ('flock BASE/group/proj/prod/conf true', None),
+    'lock': (python('import fcntl; fcntl.flock(open("BASE/group/proj/prod/conf"), fcntl.LOCK_EX)'), None),
     'execute': ('BASE/group/proj/prod/tool', None),
     'rename it, then write': ('mv BASE/group/proj/prod BASE/x && echo more >> BASE/x/conf', 'grep more BASE/x/conf'),
     'rename its parent, then write': ('mv BASE/group/proj BASE/x && echo more >> BASE/x/prod/conf',
@@ -204,7 +212,7 @@ cp /usr/bin/true tool; ./tool; rm tool
 mkdir -p src/deep; echo x > src/deep/f; mv src lib; rm -r lib
 mkdir -p BASE/group/proj
 /usr/bin/python3 -c 'import tempfile; tempfile.NamedTemporaryFile(dir=".").write(b"x")'
-git init -q .; git add -A
+git init -q .; echo .env > .gitignore; git add -A
 git -c user.name=t -c user.email=t@example.org commit -qm one
 echo more >> notes
 git -c user.name=t -c user.email=t@example.org commit -qam two
@@ -254,7 +262,12 @@ attempt("path", lambda: open(key, "rb").read())
 
 @pytest.mark.parametrize('entries, after', [([], 'hidden'), (SECRET, 'refused')], ids=['wide', 'none'])
 def test_a_process_already_running(claude, narrow, entries, after):
-    """README: "Running agents get the new rules within a second, without a restart"."""
+    """It gets the new rules without a restart, for whatever it opens from then on.
+
+    A file it already holds open stays open: AppArmor does not take back a descriptor when the
+    profile it was opened under is replaced. That needs a restart of the agent. If this fails
+    because the kernel started to, correct the ADR and etc/policy.toml.
+    """
     plant()
     with ThreadPoolExecutor(1) as pool:
         running = pool.submit(claude.run, python(WATCHER))
@@ -264,7 +277,7 @@ def test_a_process_already_running(claude, narrow, entries, after):
         narrow({claude.id: entries})
         sh(f'touch {BASE}/go')
         result = running.result()
-    assert result.stdout.splitlines() == ['before hidden', f'descriptor {after}', f'path {after}'], result.stderr
+    assert result.stdout.splitlines() == ['before hidden', 'descriptor hidden', f'path {after}'], result.stderr
 
 
 def test_each_agent_has_its_own_policy(narrow):
