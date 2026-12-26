@@ -23,6 +23,9 @@ jobs:
         run: tests/kernel/provision.sh
       - name: Probe the guards
         run: python3 -m pytest tests/kernel -p no:cacheprovider
+      - name: What the guard costs
+        shell: bash  # with pipefail, so that tee doesn't hide a failure
+        run: python3 tests/kernel/bench.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Refusals the kernel logged
         if: always()
         run: sudo journalctl -k -q --no-pager -g 'apparmor="DENIED".*profile="(claude-|agy-|antigravity-|harness-)' | tail -60
