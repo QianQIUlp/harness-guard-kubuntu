@@ -183,15 +183,15 @@ def narrowing(entries):
         if not withheld[path]:
             continue
         if around and respelled(path):
-            errors.append(f'{path}: this disk ignores upper and lower case, so the agent could undo {entries[path]} by '
-                          'spelling the path differently; move it out of the folders you grant')
+            errors.append(f'{path}: this disk ignores upper and lower case, so the agent could get around '
+                          f'"{entries[path]}" by spelling the path differently; move it out of the folders you grant')
         if around and 'r' in withheld[path] and (volume := subvolume(path)) not in (None, path) and any(
                 covers(p, volume) for p in around):
             errors.append(f'{path}: the agent could take a snapshot of the Btrfs subvolume {volume} and read it '
                           'there; make it a subvolume of its own, which snapshots leave out')
-        rules = {path + '**': withheld[path], path: withheld[path] | {'w'}} if path.endswith('/') else {
+        own = {path + '**': withheld[path], path: withheld[path] | {'w'}} if path.endswith('/') else {
             path: withheld[path], path + '/{,**}': withheld[path]}  # it may become a folder later
-        for target, perms in [*rules.items(), *((folder, {'w'}) for folder in parents(path))]:
+        for target, perms in [*own.items(), *((folder, {'w'}) for folder in parents(path))]:
             denied.setdefault(target, set()).update(perms)
     return [f'  audit deny "{target}" {"".join(p for p in DENIABLE if p in denied[target])},'
             for target in sorted(denied)], errors
