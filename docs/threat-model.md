@@ -118,6 +118,7 @@ tests run it too, on a machine where every one of its probes has something to fi
 | X7 | Using the containerd socket | path rule | - | by configuration, not tested |
 | A1 | (Allowed) Writing and running programs in `~/src` | - | `test_work_area_is_writable_and_executable` | accepted |
 | A2 | (Allowed) Connecting to any host | - | `test_outgoing_connections_work` | accepted |
+| A14 | (Allowed) Guarding only one of two agents that share settings | - | `test_the_gap_between_a_guarded_and_a_released_agent` | accepted |
 
 X1 and X2 cover each other on purpose. On Ubuntu 26.04 `sudo` is a symlink that ends at
 `/usr/lib/cargo/bin/sudo`, and AppArmor matches the file a link ends at, so the rule for
@@ -127,8 +128,8 @@ on, so that the next such move is noticed.
 
 ## Accepted limits
 
-The owner knows about these and accepts them. A1 and A2 have a test that shows them to be true;
-the others have none.
+The owner knows about these and accepts them. A1, A2 and A14 have a test that shows them to be
+true; the others have none.
 
 - **A1. Work areas are writable.** Code that Claude writes in `~/src` runs unconfined when
   an unguarded program acts on it: git hooks and repo config (`core.fsmonitor`,
@@ -164,14 +165,25 @@ the others have none.
 - **A12. Desktop audio:** Desktop can use the microphone (PipeWire/Pulse) for voice input.
 - **A13. Attachments from outside the work areas** (Downloads, Documents, ...) can't be read
   by Desktop even when picked in the file chooser; copy them into `~/src` first.
+- **A14. Guarding only some agents.** Claude Code and Desktop share `~/.claude`, the Antigravity app
+  and agy share `~/.gemini/config`. If one of a pair is not guarded, it runs the hooks and MCP
+  servers that the guarded one can write. The tools warn about it
+  ([decision](decisions/0004-partial-guarding.md)).
+- **A15. A policy change counts from the next `open`.** A file that an agent already has open stays
+  readable to it. A narrower entry also covers names and not files, so a hard link made earlier
+  still works, and AppArmor doesn't stop changes of dates, extended attributes or ACLs
+  ([decision](decisions/0003-narrowing-access.md)).
 
 ## Open points
 
-The profiles allow two things that the README doesn't mention. Nobody has decided yet whether
-to accept or remove them.
+Not decided, or not solved yet.
 
+- **Other disks.** What this page says about unreadable files is tested on the disk that holds the
+  home folder. There is a known case in which a guard doesn't keep files on another mounted disk
+  unreadable, and it isn't fixed yet. Until then, don't mount a disk with private files while
+  an agent runs.
 - **Package registry settings are readable.** Every agent can read `~/.npmrc` and
   `~/.config/pnpm/auth.ini`. Both can hold a registry login, which would then be readable too.
-- **Desktop can create `~/.local/bin/claude.tmp.*`** in the real folder, because it has no private
-  view of it and Claude Code's updater uses that name. It can't replace `claude` itself (W6),
-  and nothing runs a file of that name on its own.
+- **Desktop can create `~/.local/bin/claude.tmp.*`** in the real folder while Claude Code is guarded,
+  because it has no private view of it and Claude Code's updater uses that name. It can't replace
+  `claude` itself (W6), and nothing runs a file of that name on its own.

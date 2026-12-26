@@ -43,7 +43,7 @@ Common rules that fall out of the research:
 AppArmor replaces a loaded profile in place: "all processes running under old profiles
 will transparently be switched to the updated versions" (AppArmor techdoc). Path
 permissions you change in the console apply to running agents within a second, with no
-restart, and open file descriptors are revalidated on next use. Only launcher-level
+restart. A file that is already open stays open; the rules count from the next `open`. Only launcher-level
 settings (environment, which entry points are wrapped) take effect on the agent's
 next start, and the console says so next to those settings.
 
@@ -79,7 +79,8 @@ paths = [
 ]
 ```
 
-`access = "none"` compiles to `audit deny`, which wins over any allow. A single file
+Where entries overlap, the longest path decides
+([decision 3](decisions/0003-narrowing-access.md)). A single file
 granted `rw` can be edited in place, but editors that save through a temporary file and
 rename need the directory.
 
@@ -171,6 +172,8 @@ system. The controls are drawn by the console (Qt Quick Basic), not Breeze.
   rest). The overview cards and the agent page's hero use the same fills; the rail and
   logs use the same three as small squares (round dots are checks). An open agent's
   name is a hairline outline.
+- A check that failed is a red dot. A warning, which is a gap the owner chose or an extra that is
+  missing, is a hollow dot in ink. An agent whose guarding stopped halfway counts as open.
 - The hero carries the one action that matters in that state: Start (idle), New
   session and Stop (running CLI), Stop (running app), "what the check says" (open).
 - Numbers that matter are set large (places it reaches, it can write, refused in 24

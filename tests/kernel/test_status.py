@@ -331,6 +331,7 @@ def test_without_the_hand_off_agy_is_guarded_and_claude_cannot_start_it(agy_rele
 
 # Guarding only some of the agents that share settings (docs/decisions/0004-partial-guarding.md)
 
+@pytest.mark.threat('A14')
 def test_the_gap_between_a_guarded_and_a_released_agent(desktop_released):
     """The premises of the warning: the guarded one writes the settings that the released one
     reads, and the released one runs in no guard."""
