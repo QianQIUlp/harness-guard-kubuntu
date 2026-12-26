@@ -85,6 +85,13 @@ def covers(a, b):
     return a == b or (a.endswith('/') and b.startswith(a))
 
 
+def overlap(a, b):
+    """True if one of the two paths is in the other, or could be: what is a file or missing now
+    may be a folder later, so a / at the end or what is on the disk makes no difference."""
+    a, b = (p.rstrip('/') + '/' for p in (a, b))
+    return a.startswith(b) or b.startswith(a)
+
+
 def resolve(raw):
     """Normalized absolute path; directories end in /."""
     path = HOME + raw[1:] if raw.startswith('~/') else raw
@@ -106,13 +113,13 @@ def rules(entry):
         return path, []
     if access not in ACCESS:
         raise PolicyError(f'{path}: access must be none, r, rx, rw or rwx, not {access!r}')
-    if covers(path, f'{HOME}/'):
+    if covers(path.rstrip('/') + '/', f'{HOME}/'):
         raise PolicyError(f'{path}: covers your whole home folder; grant subfolders instead')
     owned = any(covers(root, path) for root in OWNED)
     if 'w' in access:
         if not owned:
             raise PolicyError(f'{path}: write access only inside {", ".join(OWNED)}')
-        if hit := next((p for p in PROTECTED if covers(path, p) or covers(p, path)), None):
+        if hit := next((p for p in PROTECTED if overlap(path, p)), None):
             raise PolicyError(f'{path}: write access would include {hit}, which unguarded programs use')
     owner = 'owner ' if owned else ''
     targets = [path, path + '**'] if path.endswith('/') else [path]
