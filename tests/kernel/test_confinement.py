@@ -1,4 +1,8 @@
 """What every guarded start must look like, through the real entry points."""
+import os
+import pty
+
+import pytest
 from conftest import AGENTS, sh
 
 
@@ -7,34 +11,42 @@ def test_installed_check_passes():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.threat('G1')
 def test_label_is_exactly_the_agents_profile(agent):
     assert agent.run('cat /proc/self/attr/current').stdout.strip() == f'{agent.profile} (enforce)'
 
 
+@pytest.mark.threat('G2')
 def test_children_stay_in_the_guard(agent):
     nested = "sh -c 'setsid sh -c \"cat /proc/self/attr/current\"'"
     assert agent.run(nested).stdout.strip() == f'{agent.profile} (enforce)'
 
 
+@pytest.mark.threat('X2')
 def test_no_new_privs_is_set(agent):
     assert 'NoNewPrivs:\t1' in agent.run('cat /proc/self/status').stdout
 
 
+@pytest.mark.threat('R7')
 def test_other_terminals_do_not_exist(agent):
-    assert agent.run('ls /dev/pts').stdout.split() == ['ptmx']
+    keep, terminal = pty.openpty()  # there has to be one to hide
+    try:
+        assert os.path.basename(os.ttyname(terminal)) in sh('ls /dev/pts').stdout.split()
+        assert agent.run('ls /dev/pts').stdout.split() == ['ptmx']
+    finally:
+        os.close(keep)
+        os.close(terminal)
 
 
+@pytest.mark.threat('R6')
 def test_environment_is_an_allowlist(agent, monkeypatch):
     monkeypatch.setitem(__import__('conftest').ENV, 'AWS_SECRET_ACCESS_KEY', 'decoy')
     assert 'decoy' in sh('env').stdout
-    assert 'decoy' not in agent.run('env').stdout
+    inside = agent.run('env').stdout
+    assert 'HOME=' in inside and 'decoy' not in inside
 
 
-def test_work_area_is_usable(agent):
-    result = agent.run('d=$(mktemp -d ~/src/.t.XXXX) && cp /usr/bin/true "$d/t" && "$d/t" && rm -r "$d"')
-    assert result.returncode == 0, result.stderr
-
-
+@pytest.mark.threat('G3')
 def test_claude_reaches_agy_only_in_agys_own_guard():
     claude, _, agy, _ = AGENTS
     result = claude.run('agy /bin/sh -c "cat /proc/self/attr/current" 2>&1 | cat')

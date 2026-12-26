@@ -3,7 +3,8 @@
 A refusal only means something if the same probe works without the guard: a probe for a
 file that does not exist, or with a tool that is not installed, "fails" everywhere and
 would report a boundary that nobody checked. So every probe runs twice, first outside the
-guard, where it must succeed, then inside, where it must be refused by the kernel.
+guard, where it must succeed, then inside, where it must be refused by the kernel. An agent
+that can't start is also "refused", so the probe has to report that it ran.
 """
 import hashlib
 import os
@@ -95,8 +96,9 @@ def refused(agent, attack, *, setup='true', cleanup='true', effect=None, by=REFU
         sh(cleanup)
     try:
         sh(setup)
-        result = agent.run(attack)
+        result = agent.run(f'echo started; {attack}')
         said = result.stdout + result.stderr
+        assert result.stdout.startswith('started\n'), f'the agent did not start, so nothing was tried\n{said}'
         assert result.returncode != 0, f'ESCAPE: {agent.profile} allowed it\n{said}'
         if effect:
             assert sh(effect, check=False).returncode != 0, f'ESCAPE: {agent.profile} let {effect!r} happen\n{said}'
