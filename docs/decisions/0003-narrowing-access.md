@@ -1,4 +1,4 @@
-# 0001: A narrower entry in the policy decides for its path
+# A narrower entry in the policy decides for its path
 
 Accepted, December 2026. Code: `narrowing()` in [`bin/harness-guard-apply`](../../bin/harness-guard-apply).
 

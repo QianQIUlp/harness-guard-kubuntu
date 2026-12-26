@@ -188,7 +188,7 @@ def narrowing(entries):
     folder that moves, not of what is in it: every folder above the entry must be unwritable
     too (only the folder itself; files can still be created in it). Names that the disk
     itself adds can't be denied, so there the entry is refused.
-    See docs/decisions/0001-narrowing-access.md.
+    See docs/decisions/0003-narrowing-access.md.
     """
     granted = {path: set(ACCESS.get(access, '')) for path, access in entries.items()}
     withheld, denied, errors = {}, {}, []

@@ -1,4 +1,4 @@
-"""A narrower entry in the owner's policy decides for its path (docs/decisions/0001).
+"""A narrower entry in the owner's policy decides for its path (docs/decisions/0003).
 
 The model below reads the compiled rules the way AppArmor does, and works out separately,
 from the policy alone, what they should add up to. It shares no code with the compiler.

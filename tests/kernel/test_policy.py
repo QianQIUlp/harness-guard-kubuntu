@@ -1,4 +1,4 @@
-"""What a narrower entry in the owner's policy takes away stays away (docs/decisions/0001).
+"""What a narrower entry in the owner's policy takes away stays away (docs/decisions/0003).
 
 Every attack runs twice inside the same guard on the same files: first under the policy as
 shipped, where ~/src/ is rwx and the attack must work, then under one that narrows part of
