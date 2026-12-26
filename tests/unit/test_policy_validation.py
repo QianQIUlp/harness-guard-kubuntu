@@ -65,3 +65,37 @@ def test_the_home_folder_is_refused_before_it_exists(problems, machine):
     shutil.rmtree(machine.home)
     for path in (str(machine.home), f'{machine.home}/', '~/'):
         assert 'covers your whole home folder' in problems(path, 'r')[0], path
+
+
+# --- the file as a whole ---
+
+@pytest.fixture
+def load(apply):
+    """load(TEXT): the problems the compiler finds in a whole policy.toml."""
+    def run(text):
+        try:
+            apply.load(text)
+        except apply.PolicyError as error:
+            return str(error).splitlines()
+        return []
+    return run
+
+
+SECRET = 'paths = [{ path = "~/src/", access = "rwx" }, { path = "~/src/secret/", access = "none" }]\n'
+
+
+def test_a_misspelled_table_is_not_dropped(load):
+    """With [agent.agy], or settings above the first table, the owner's `none` would never have existed."""
+    assert load('[agents.agy]\n' + SECRET) == []
+    assert load('[agent.agy]\n' + SECRET) == ["unknown setting 'agent': everything goes in [agents.AGENT]"]
+    assert load(SECRET) == ["unknown setting 'paths': everything goes in [agents.AGENT]"]
+
+
+@pytest.mark.parametrize('text, problem', [
+    ('agents = 1', 'agents must hold one table per agent, [agents.AGENT]'),
+    ('agents = [{ agy = 1 }]', 'agents must hold one table per agent, [agents.AGENT]'),
+    ('[agents]\nagy = 1', 'agy: must be a table, [agents.agy]'),
+    ('[[agents.agy]]\n' + SECRET, 'agy: must be a table, [agents.agy]'),
+])
+def test_a_section_must_be_a_table(load, text, problem):
+    assert load(text) == [problem]
