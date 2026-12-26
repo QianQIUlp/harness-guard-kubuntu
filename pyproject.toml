@@ -5,10 +5,9 @@ addopts = "-ra --strict-markers"
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py314"
 extend-include = ["bin/harness-guard", "bin/harness-guard-apply", "bin/harness-guard-handoff",
                   "bin/harness-guard-setup", "bin/xdg-open", "console/harness-guard-console"]
-extend-exclude = ["tools/test-setup.py"]  # to be replaced by tests/unit/test_setup*.py
 
 [tool.ruff.lint]
 # Mistakes, not layout. For programs that root runs, S also finds shells, partial program

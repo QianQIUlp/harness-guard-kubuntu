@@ -670,7 +670,7 @@ def missing(receipt):
 
 def survey():
     """Per agent: what is installed, guarded and recorded, and the gap that guarding only
-    some of the agents that share settings leaves (docs/decisions/0002-partial-guarding.md)."""
+    some of the agents that share settings leaves (docs/decisions/0004-partial-guarding.md)."""
     out = []
     for agent, spec in agents().items():
         path = receipt_path(agent)

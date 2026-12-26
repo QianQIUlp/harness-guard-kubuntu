@@ -15,7 +15,7 @@ Installed as /usr/sbin/harness-guard-apply. Each agent's rules go to
 /etc/apparmor.d/harness-guard/ID, which its profile includes. Replacing a loaded
 profile switches running processes to the new rules, so no restart is needed. When
 loading fails, the previous files come back and are loaded again, so that disk and
-kernel never disagree; docs/decisions/0003-attestation.md says how --verify knows.
+kernel never disagree; docs/decisions/0005-attestation.md says how --verify knows.
 """
 import difflib
 import fcntl

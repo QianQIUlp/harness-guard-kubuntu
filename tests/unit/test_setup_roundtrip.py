@@ -179,6 +179,6 @@ def test_a_missing_home_folder_is_created_and_removed_again(machine):
     before = machine.snapshot()
     ok(machine.cli('guard', 'agy'))
     for folder in ('', 'agy', 'agy/guard-bin', 'claude', 'claude/guard-bin'):  # agents write these
-        assert machine.state.owners[str((machine.home / '.local/state' / folder))] == [os.getuid(), os.getgid()]
+        assert machine.state.owners[str(machine.home / '.local/state' / folder)] == [os.getuid(), os.getgid()]
     ok(machine.cli('release', 'agy'))
     assert machine.snapshot() == before
