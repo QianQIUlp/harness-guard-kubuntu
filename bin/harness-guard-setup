@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -565,7 +564,8 @@ def summary(item):
     kind, path = item['kind'], item.get('path', '')
     original = item.get('original', {})
     before = {'absent': 'absent', 'symlink': f'link to {original.get("target")}',
-              'file': f'file, {original.get("size")} bytes, mode {original.get("mode", 0):o}, uid {original.get("uid")}',
+              'file': f'file, {original.get("size")} bytes, mode {original.get("mode", 0):o}, '
+                      f'uid {original.get("uid")}',
               }.get(original.get('kind'), '')
     text = {'dir': f'folder {"existed" if item.get("existed") else "created"}',
             'file': f'replaced; was {before}',

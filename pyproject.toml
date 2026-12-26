@@ -8,6 +8,18 @@ line-length = 120
 target-version = "py311"
 extend-include = ["bin/harness-guard", "bin/harness-guard-apply", "bin/harness-guard-handoff",
                   "bin/harness-guard-setup", "bin/xdg-open", "console/harness-guard-console"]
+extend-exclude = ["tools/test-setup.py"]  # to be replaced by tests/unit/test_setup*.py
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "B", "UP", "RUF100", "PLE"]
+# Mistakes, not layout. For programs that root runs, S also finds shells, partial program
+# paths, guessable temporary files and loose modes, and PLW1510 exit statuses nobody reads.
+select = ["E", "F", "W", "B", "UP", "PLE", "PLW1510", "S", "RUF100"]
+# S603 and S606 mark every subprocess and exec call that uses no shell. That is all of them.
+ignore = ["S603", "S606"]
+
+[tool.ruff.lint.per-file-ignores]
+"bin/harness-guard-apply" = ["B905"]  # zip() over two lists made with the same length
+"bin/harness-guard-setup" = ["PLW1510"]  # its two helpers return the result, exit status included
+"console/harness-guard-console" = ["E402", "PLW1510"]  # Qt's variables are cleared before it is imported
+"bin/xdg-open" = ["E402"]  # gi wants the version before the import
+"tests/**" = ["PLW1510", "S"]  # S is about programs; tests assert, use sudo, and run failing commands
