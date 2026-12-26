@@ -31,6 +31,7 @@ def restored():
     """The profile files and loaded profiles as they were, checked."""
     sh('sudo rm -rf /tmp/profiles && sudo cp -a /etc/apparmor.d /tmp/profiles')
     yield
+    sh('sudo rm -f /etc/apparmor.d/disable/agy-guard')
     sh(f'sudo cp -a /tmp/profiles/. /etc/apparmor.d/ && sudo {APPLY} && {APPLY} --verify')
 
 
@@ -52,16 +53,22 @@ def test_verify_confirms_what_the_package_loaded():
 # it was built, which can be before the parser cached the policy it replaces.
 MORE = r"sed 's|^}|  /etc/shadow r,\n}|' /tmp/profiles/agy-guard > /tmp/agy-guard"
 OLDER = f'{MORE} && touch -d 2020-01-01 /tmp/agy-guard && sudo cp -p /tmp/agy-guard /etc/apparmor.d/agy-guard'
+# What aa-complain and aa-disable do.
+COMPLAIN = "sudo sed -i '/^profile/s/flags=(/flags=(complain,/' /etc/apparmor.d/agy-guard"
+DISABLE = ('sudo mkdir -p /etc/apparmor.d/disable && sudo ln -s ../agy-guard /etc/apparmor.d/disable/ && '
+           'sudo apparmor_parser -R /etc/apparmor.d/agy-guard')
 
 
 @pytest.mark.parametrize('change', [
     f'{MORE} && sudo apparmor_parser -r -K /tmp/agy-guard',                       # loaded from elsewhere
     f'{MORE} && sudo cp /tmp/agy-guard /etc/apparmor.d/agy-guard',                # edited, not loaded
-    'sudo apparmor_parser -r -K -C /etc/apparmor.d/agy-guard',                    # complain mode
+    'sudo apparmor_parser -r -K -C /etc/apparmor.d/agy-guard',                    # complain mode, not on disk
+    f'{COMPLAIN} && sudo apparmor_parser -r -K /etc/apparmor.d/agy-guard',        # so the hash agrees
     'sudo apparmor_parser -R /etc/apparmor.d/agy-guard',                          # not loaded
+    DISABLE,
     # The parser takes its cache, so a plain reload "succeeds" and the old policy stays.
     f'{OLDER} && sudo apparmor_parser -r -W /etc/apparmor.d/agy-guard',
-], ids=['loaded-from-elsewhere', 'edited', 'complain', 'unloaded', 'stale-cache'])
+], ids=['loaded-from-elsewhere', 'edited', 'complain', 'complain-on-disk', 'unloaded', 'disabled', 'stale-cache'])
 def test_verify_notices(restored, change):
     sh(change)
     assert verify() == (1, {**dict.fromkeys(PROFILES, 'ok'), 'agy-guard': 'FAIL'})
@@ -72,6 +79,15 @@ def test_apply_does_not_take_a_stale_cache(restored):
     assert verify()[0] == 1
     sh(f'sudo {APPLY}')
     assert verify()[0] == 0
+
+
+def test_apply_does_not_claim_a_disabled_profile(restored):
+    """The parser skips it and reports success."""
+    sh(DISABLE)
+    result = sh(f'sudo {APPLY}')
+    assert 'Applied to running agents: antigravity, claude-code, claude-desktop\n' in result.stdout
+    assert 'agy-guard is disabled' in result.stderr
+    assert verify() == (1, {**dict.fromkeys(PROFILES, 'ok'), 'agy-guard': 'FAIL'})
 
 
 def test_verify_notices_a_policy_that_was_not_applied():
@@ -86,11 +102,23 @@ def test_verify_notices_a_policy_that_was_not_applied():
     assert verify()[0] == 0
 
 
-def test_verify_cannot_tell_from_inside_a_guard():
-    """The guards deny the kernel's files, which must not read as agreement."""
+def test_verify_says_when_it_cannot_tell(restored):
+    """A kernel set not to keep what it loaded has no hash of it."""
+    export = '/sys/module/apparmor/parameters/export_binary'
+    try:
+        sh(f'echo 0 | sudo tee {export} && sudo apparmor_parser -R /etc/apparmor.d/agy-guard && '
+           'sudo apparmor_parser -r -K /etc/apparmor.d/agy-guard')
+        assert verify() == (2, {**dict.fromkeys(PROFILES, 'ok'), 'agy-guard': 'FAIL'})
+        assert 'agy-guard: cannot tell whether' in sh(f'{APPLY} --verify', check=False).stdout
+    finally:
+        sh(f'echo 1 | sudo tee {export}')
+
+
+def test_verify_says_nothing_good_from_inside_a_guard():
+    """There, the profiles can't even be read."""
     result = CLAUDE.run(f'{APPLY} --verify')
-    assert result.returncode in (1, 2) and '  ok    agy-guard' not in result.stdout
-    assert 'agy-guard: cannot tell' in result.stdout or 'agy-guard does not compile' in result.stdout
+    assert result.returncode == 1 and result.stdout.count('  FAIL  ') == 1 + len(PROFILES)
+    assert '  ok  ' not in result.stdout
 
 
 def test_a_policy_the_kernel_refuses_changes_nothing(restored, policy):

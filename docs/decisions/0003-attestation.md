@@ -9,6 +9,7 @@ The check said "loaded rules match the policy" after comparing `policy.toml` wit
 rules, which is two files on disk. The kernel was never asked. The two can differ:
 
 - Somebody edits a profile and does not load it, unloads one, or switches it to complain mode.
+- An administrator disabled a profile (`aa-disable`). The parser then skips it and reports success.
 - Loading fails after the files are written. `harness-guard-apply` had this gap itself.
 - The parser takes a cached policy if it is newer than every file it came from. Files from a
   package are as old as their build, so after an upgrade, a plain `apparmor_parser -r -W` can
@@ -68,6 +69,7 @@ package and one more program that root runs.
 
 `tests/kernel/test_status.py` finds the equality with shell tools, without this code, and shows
 that `--verify` notices a policy loaded from elsewhere, an edited file, complain mode, an unloaded
-profile and a stale cache, and that a load that fails after two of five profiles leaves files and
-kernel as they were. `tests/unit/test_attestation.py` lets the load fail at every profile, and
-covers each way of not being able to tell.
+or disabled profile and a stale cache, and says so when it cannot tell. It also lets a load fail
+after two of five profiles, and finds files and kernel as they were.
+`tests/unit/test_attestation.py` lets the load fail at every profile, and covers each way of not
+being able to tell.

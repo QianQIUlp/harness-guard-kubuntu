@@ -17,13 +17,21 @@ import hashlib, sys
 from compression import zstd
 from pathlib import Path
 root = Path({root!r})
+etc = root / 'etc/apparmor.d'
 def policy(path):
-    etc = root / 'etc/apparmor.d'
-    parts = [path, etc / 'tunables/harness-guard', *sorted((etc / 'harness-guard').iterdir())]
+    parts = [path, include / 'tunables/harness-guard', *sorted((include / 'harness-guard').iterdir())]
     return b''.join(p.read_bytes() for p in parts)
 args = sys.argv[1:]
+if '-I' in args:
+    include = Path(args[args.index('-I') + 1])
+else:
+    include = etc
 paths = [Path(a) for a in args if a.startswith('/') and Path(a).parent.name == 'apparmor.d']
-if '-S' in args:
+for path in paths[:]:
+    if (etc / 'disable' / path.name).exists():
+        paths.remove(path)
+        print('Skipping profile in', etc / 'disable:', path.name, file=sys.stderr)
+if '-S' in args and paths:
     sys.stdout.buffer.write(b'\\x01\\x03' + bytes(6) + zstd.compress(policy(paths[0])))
 elif '-r' in args:
     for path in paths:
@@ -111,6 +119,18 @@ def not_loaded(program):
     return 1, 'agy-guard is not loaded'
 
 
+def disable(program, profile):
+    """What aa-disable does."""
+    (program.APPARMOR / 'disable').mkdir()
+    (program.APPARMOR / 'disable' / profile).symlink_to(f'../{profile}')
+    (program.KERNEL / f'{profile}.7').rename(program.root / 'removed')
+
+
+def disabled(program):
+    disable(program, 'agy-guard')
+    return 1, 'agy-guard does not compile: Skipping profile in'
+
+
 def policy_not_applied(program):
     (program.ETC / 'policy.toml').write_text(new_policy(program)[1])
     return 1, 'not what the policy, owner and receipts compile to'
@@ -144,8 +164,9 @@ def unknown_format(program):
 
 
 @pytest.mark.parametrize('change', [
-    other_policy_loaded, edited_without_loading, complain_mode, not_loaded, policy_not_applied, receipt_not_applied,
-    invalid_policy, hash_not_exported, kernel_files_unreadable, unknown_format], ids=lambda f: f.__name__)
+    other_policy_loaded, edited_without_loading, complain_mode, not_loaded, disabled, policy_not_applied,
+    receipt_not_applied, invalid_policy, hash_not_exported, kernel_files_unreadable, unknown_format],
+    ids=lambda f: f.__name__)
 def test_verify_is_never_ok_about_what_it_did_not_confirm(program, capsys, change):
     program.apply()
     status, text = change(program)
@@ -153,6 +174,18 @@ def test_verify_is_never_ok_about_what_it_did_not_confirm(program, capsys, chang
     assert program.verify() == status
     line, = (line for line in capsys.readouterr().out.splitlines() if text in line)
     assert line.startswith('  FAIL  ')
+
+
+def test_a_disabled_profile_is_not_called_applied(program, capsys):
+    """The parser skips it and reports success."""
+    program.apply()
+    disable(program, 'agy-guard')
+    capsys.readouterr()
+    program.apply()
+    result = capsys.readouterr()
+    assert result.out == 'Applied to running agents: antigravity, claude-code, claude-desktop\n'
+    assert 'agy-guard is disabled' in result.err
+    assert program.verify() == 1
 
 
 @pytest.mark.parametrize('replace', [False, True])
