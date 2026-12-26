@@ -181,15 +181,12 @@ def test_refuses_write_access_to_what_unguarded_programs_use(refused, machine, a
     assert granted == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason='without its slash, a protected folder that does not exist yet passes as a file')
 def test_refuses_write_access_to_a_protected_folder_that_does_not_exist_yet(refused):
     """`~/.config/autostart` as a file: enough to put a symlink there, to a folder in ~/src."""
     names = [f'~/{name[:-1]}' for name in PROTECTED if name.endswith('/')] + ['~/.config', '~/.local']
     assert [name for name in names if not refused(name, 'rw')] == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason='not in PROTECTED')
 def test_refuses_write_access_to_other_places_that_run_at_every_start(refused):
     """~/bin is in PATH through Ubuntu's own ~/.profile; every python3 runs the .pth files below ~/.local/lib."""
     assert [name for name in ('~/bin/', '~/.local/lib/') if not refused(name, 'rw')] == []
@@ -234,14 +231,12 @@ def test_the_same_folder_twice(apply, compiled, machine):
         compiled(('~/src/', 'rwx'), ('~/src', 'none'))
 
 
-@pytest.mark.xfail(strict=True, reason='only the names below [agents.ID] are checked')
 def test_refuses_an_unknown_table(apply):
     """[agent.agy] for [agents.agy]: the denial in it is dropped without a word."""
     with pytest.raises(apply.PolicyError):
         apply.load('[agent.agy]\npaths = [{ path = "~/src/secret/", access = "none" }]')
 
 
-@pytest.mark.xfail(strict=True, reason='the type of github_token is not checked')
 def test_refuses_a_token_setting_that_is_not_a_boolean(apply):
     """The launcher passes the token for true alone, so "yes" would look granted and not be."""
     with pytest.raises(apply.PolicyError):
@@ -252,8 +247,6 @@ def test_refuses_a_token_setting_that_is_not_a_boolean(apply):
     'agents = 1', '[agents]\nagy = 1', '[agents.agy]\npaths = 1',
     '[agents.agy]\npaths = [{ path = "~/src/", access = ["r"] }]',
 ], ids=str)
-@pytest.mark.xfail(strict=True, raises=(TypeError, AttributeError),
-                   reason='a value of another type ends in a traceback, not in a message')
 def test_refuses_values_of_another_type(apply, text):
     with pytest.raises(apply.PolicyError):
         apply.load(text)

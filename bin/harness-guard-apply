@@ -13,6 +13,7 @@ Installed as /usr/sbin/harness-guard-apply. Each agent's rules go to
 profile switches running processes to the new rules, so no restart is needed.
 """
 import difflib
+import fcntl
 import hashlib
 import os
 import re
@@ -42,19 +43,30 @@ ATTACH = {'claude-code': (f'{HOME}/.local/share/claude/versions/*', ('claude-cod
           'antigravity': ('/opt/antigravity/antigravity', ('antigravity',))}
 
 ACCESS = {'r': 'r', 'rx': 'rmix', 'rw': 'rwk', 'rwx': 'rwkmix'}
+DENIABLE = 'rwklmx'  # what a deny rule can take away; it takes x without the i
 # Only these hold the owner's files; write grants elsewhere are refused.
 OWNED = (f'{HOME}/', f'/run/media/{USER}/', f'/media/{USER}/')
-# Unguarded programs run or read config from these, so no agent may write them.
-# Keys, wallets and browser profiles are also denied in abstractions/harness-guard.
+# Unguarded programs run these or read their settings from them, and settings can name commands
+# to run, so no agent may write them. This is what a default Kubuntu 26.04 uses, plus the
+# toolchains the guards know. Keys, wallets and browser profiles are also denied in
+# abstractions/harness-guard.
 PROTECTED = tuple(f'{HOME}/{p}' for p in (
-    '.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.bash_aliases',
-    '.pam_environment', '.xprofile', '.xsessionrc', '.gitconfig', '.git-credentials',
-    '.ssh/', '.gnupg/', '.mozilla/', '.local/bin/', '.local/share/applications/',
-    '.local/share/kservices6/', '.local/share/dbus-1/', '.local/share/systemd/',
-    '.config/autostart/', '.config/systemd/', '.config/environment.d/', '.config/git/',
-    '.config/gh/', '.config/plasma-workspace/', '.config/kdedefaults/', '.config/fish/',
-    '.config/google-chrome/', '.config/chromium/', '.config/BraveSoftware/',
-    '.config/microsoft-edge/', '.nvm/', '.cargo/', '.rustup/', '.npmrc', '.config/pnpm/',
+    # Where programs keep what is theirs: settings, autostart, systemd units and shortcuts;
+    # commands, menu entries, Plasma and KWin scripts, bash completions, the .pth files that every
+    # python3 runs; and caches that are run from, such as Plasma's menu and compiled QML.
+    '.config/', '.local/', '.cache/',
+    # ~/.profile puts ~/bin in PATH; the others are toolchains.
+    'bin/', '.nvm/', '.cargo/', '.rustup/', '.npmrc',
+    # Read by shells, and in them by bash-completion and readline.
+    '.profile', '.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.bash_aliases', '.bash_completion',
+    '.inputrc', '.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout',
+    # Read when the graphical session starts.
+    '.pam_environment', '.xprofile', '.xsessionrc', '.xsession', '.Xsession', '.xinputrc',
+    # Can name commands to run, or are run: git, less, the choice of editor, vim, nano, wget and curl.
+    '.gitconfig', '.git-credentials', '.lessfilter', '.selected_editor', '.vimrc', '.vim/', '.nanorc', '.wgetrc',
+    '.curlrc',
+    # Keys and browser profiles; Kubuntu's Firefox is a snap.
+    '.ssh/', '.gnupg/', '.mozilla/', 'snap/',
     '.agents/',  # skills shared with other agents, which may run unguarded
 ))
 
@@ -83,6 +95,13 @@ def covers(a, b):
     return a == b or (a.endswith('/') and b.startswith(a))
 
 
+def overlap(a, b):
+    """True if one of the two paths is in the other, or could be: what is a file or missing now
+    may be a folder later, so a / at the end or what is on the disk makes no difference."""
+    a, b = (p.rstrip('/') + '/' for p in (a, b))
+    return a.startswith(b) or b.startswith(a)
+
+
 def resolve(raw):
     """Normalized absolute path; directories end in /."""
     path = HOME + raw[1:] if raw.startswith('~/') else raw
@@ -96,48 +115,142 @@ def resolve(raw):
 
 
 def rules(entry):
+    """Path and allow rules of one entry; what it withholds from others is up to narrowing()."""
     if not isinstance(entry, dict) or set(entry) != {'path', 'access'}:
         raise PolicyError(f'{entry}: each path needs exactly path and access')
-    path, access = resolve(str(entry['path'])), entry['access']
-    targets = [path, path + '**'] if path.endswith('/') else [path]
+    if not isinstance(entry['path'], str):
+        raise PolicyError(f'{entry}: path must be a string')
+    path, access = resolve(entry['path']), entry['access']
     if access == 'none':
-        return path, [f'  audit deny "{t}" rwklmx,' for t in targets]
-    if access not in ACCESS:
+        return path, []
+    if not isinstance(access, str) or access not in ACCESS:
         raise PolicyError(f'{path}: access must be none, r, rx, rw or rwx, not {access!r}')
-    if covers(path, f'{HOME}/'):
+    if covers(path.rstrip('/') + '/', f'{HOME}/'):
         raise PolicyError(f'{path}: covers your whole home folder; grant subfolders instead')
     owned = any(covers(root, path) for root in OWNED)
     if 'w' in access:
         if not owned:
             raise PolicyError(f'{path}: write access only inside {", ".join(OWNED)}')
-        if hit := next((p for p in PROTECTED if covers(path, p) or covers(p, path)), None):
+        if hit := next((p for p in PROTECTED if overlap(path, p)), None):
             raise PolicyError(f'{path}: write access would include {hit}, which unguarded programs use')
     owner = 'owner ' if owned else ''
+    targets = [path, path + '**'] if path.endswith('/') else [path]
     perms = [ACCESS[access]] * len(targets)
     if path.endswith('/'):
         perms[0] = 'r'  # the directory itself: list it, but never replace it
     return path, [f'  {owner}"{t}" {p},' for t, p in zip(targets, perms)]
 
 
+def parents(path):
+    """Every folder PATH is in, up to but not including the owner's root that holds it (else /)."""
+    root = next((r for r in OWNED if covers(r, path)), '/')
+    folders = (f'{str(p).rstrip("/")}/' for p in Path(path).parents)
+    return [f for f in folders if len(f) > len(root)]
+
+
+def respelled(path):
+    """True if PATH also answers to other upper and lower case letters (FAT, exFAT, casefolded ext4).
+    AppArmor then sees whichever spelling was looked up first, and that may be the agent's."""
+    for name in (p.rstrip('/') for p in (path, *parents(path))):
+        other = os.path.join(os.path.dirname(name), os.path.basename(name).swapcase())
+        try:
+            if other != name and os.path.samestat(os.lstat(name), os.lstat(other)):
+                return True
+        except OSError:
+            pass  # not there, or a disk that is not plugged in: nothing to compare
+    return False
+
+
+def subvolume(path):
+    """The Btrfs subvolume PATH is in (its folder), or None."""
+    for folder in (path, *parents(path)):
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fcntl.ioctl(fd, 0x80089419, bytes(8))  # BTRFS_IOC_SUBVOL_GETFLAGS: only subvolumes answer
+            return folder
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return None
+
+
+def narrowing(entries):
+    """Deny rules and errors for one agent's {path: access}: the longest matching path decides.
+
+    AppArmor adds up all allow rules that match, so what an entry withholds has to be
+    denied. Deny beats every allow, also the hand-written ones, so nothing below such an
+    entry can be widened again. AppArmor goes by names, so the entry holds only while the
+    agent can't reach the files by another name. A rename is checked against the path of the
+    folder that moves, not of what is in it: every folder above the entry must be unwritable
+    too (only the folder itself; files can still be created in it). Names that the disk
+    itself adds can't be denied, so there the entry is refused.
+    See docs/decisions/0003-narrowing-access.md.
+    """
+    granted = {path: set(ACCESS.get(access, '')) for path, access in entries.items()}
+    withheld, denied, errors = {}, {}, []
+    for path in sorted(entries, key=len):  # an entry comes after the ones that contain it
+        around = [p for p in withheld if covers(p, path)]
+        if limit := next((p for p in reversed(around) if withheld[p] & granted[path]), None):
+            errors.append(f'{path}: {entries[path]} is more than {limit} ({entries[limit]}) leaves to anything in '
+                          'it, and what an entry takes away cannot be given back below it; change one of the two')
+        withheld[path] = (set(DENIABLE) if entries[path] == 'none'
+                          else set().union(*(granted[p] for p in around)) - granted[path])
+        if not withheld[path]:
+            continue
+        if around and respelled(path):
+            errors.append(f'{path}: this disk ignores upper and lower case, so the agent could get around '
+                          f'"{entries[path]}" by spelling the path differently; move it out of the folders you grant')
+        if around and 'r' in withheld[path] and (volume := subvolume(path)) not in (None, path) and any(
+                covers(p, volume) for p in around):
+            errors.append(f'{path}: the agent could take a snapshot of the Btrfs subvolume {volume} and read it '
+                          'there; make it a subvolume of its own, which snapshots leave out')
+        own = {path + '**': withheld[path], path: withheld[path] | {'w'}} if path.endswith('/') else {
+            path: withheld[path], path + '/{,**}': withheld[path]}  # it may become a folder later
+        for target, perms in [*own.items(), *((folder, {'w'}) for folder in parents(path))]:
+            denied.setdefault(target, set()).update(perms)
+    return [f'  audit deny "{target}" {"".join(p for p in DENIABLE if p in denied[target])},'
+            for target in sorted(denied)], errors
+
+
 def compile_policy(policy, agents):
     """Rule text per agent id; raises PolicyError listing every problem."""
     sections = policy.get('agents', {})
-    errors = [f'unknown agent {a!r} (no {ETC}/agents/{a}.toml)' for a in sections if a not in agents]
+    errors = [f'unknown setting {k!r}: everything goes in [agents.AGENT]' for k in policy if k != 'agents']
+    if not isinstance(sections, dict):
+        errors.append('agents must hold one table per agent, [agents.AGENT]')
+        sections = {}
+    errors += [f'unknown agent {a!r} (no {ETC}/agents/{a}.toml)' for a in sections if a not in agents]
     out = {}
     for agent in sorted(agents):
         section = sections.get(agent, {})
+        if not isinstance(section, dict):
+            errors.append(f'{agent}: must be a table, [agents.{agent}]')
+            section = {}
         errors += [f'{agent}: unknown setting {k!r}' for k in section if k not in ('paths', 'github_token')]
-        lines, seen = [f'# Generated by harness-guard-apply from {ETC}/policy.toml. Do not edit.'], set()
-        for entry in section.get('paths', []):
+        lines, entries = [f'# Generated by harness-guard-apply from {ETC}/policy.toml. Do not edit.'], {}
+        if not isinstance(section.get('github_token', False), bool):
+            errors.append(f'{agent}: github_token must be true or false, not {section["github_token"]!r}')
+        paths = section.get('paths', [])
+        if not isinstance(paths, list):
+            errors.append(f'{agent}: paths must be a list of {{ path = "...", access = "..." }}, not {paths!r}')
+            paths = []
+        for entry in paths:
             try:
                 path, text = rules(entry)
             except PolicyError as error:
                 errors.append(f'{agent}: {error}')
                 continue
-            if path in seen:
+            if path.rstrip('/') in (p.rstrip('/') for p in entries):
                 errors.append(f'{agent}: {path} is listed twice')
-            seen.add(path)
+            entries[path] = entry['access']
             lines += text
+        denials, clashes = narrowing(entries)
+        lines += denials
+        errors += [f'{agent}: {clash}' for clash in clashes]
         if agent == 'claude-desktop' and not RECEIPTS.joinpath('claude-code.json').exists():
             # Desktop has no private ~/.local/bin, so its guard reaches the real one. With
             # Claude Code not guarded, ~/.local/bin/claude is your own command: never

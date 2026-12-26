@@ -105,7 +105,7 @@ doesn't count.
 | W7 | A vendor's update reaching the real `~/.local/bin` | namespace | `test_updates_stay_in_the_private_view` | tested |
 | W8 | Changing toolchains (`~/.nvm`, `~/.cargo`, `~/.rustup`), shared caches, or installing apps in `~/.local/share` | path rule | - | by configuration, not tested |
 | W9 | Changing installed programs or the profiles in `/etc/apparmor.d` | path rule, root ownership | - | by configuration, not tested |
-| W10 | The owner's policy granting one of these by mistake | refused by `harness-guard-apply` | - | by configuration, not tested |
+| W10 | The owner's policy granting one of these by mistake | refused by `harness-guard-apply` | `test_a_policy_that_grants_too_much_is_not_installed` | tested |
 | X1 | Starting `sudo`, `su`, `pkexec`, `newgrp` or `sg` | path rule | `test_programs_that_become_root_do_not_start` | tested |
 | X2 | A setuid program giving privileges | no_new_privs | `test_no_new_privs_is_set` | tested |
 | X3 | Using the Docker or containerd socket | path rule | - | by configuration, not tested |
