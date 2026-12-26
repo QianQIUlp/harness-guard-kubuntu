@@ -106,3 +106,26 @@ def test_github_token_is_true_or_false(load, value):
     """The launcher passes the token for true alone; anything else says something it will not do."""
     assert load(f'[agents.agy]\ngithub_token = {value}')[0].startswith('agy: github_token must be true or false, not ')
     assert load('[agents.agy]\ngithub_token = true') == load('[agents.agy]\ngithub_token = false') == []
+
+
+def test_values_of_another_type_are_reported_with_the_rest(load, machine):
+    """No traceback, which would say nothing about the other mistakes, or about which agent it is."""
+    problems = load("""
+        [agents.agy]
+        paths = 1
+        [agents.antigravity]
+        github_token = "yes"
+        paths = ["~/src/", { path = 7, access = "r" }, { path = "~/a/", access = ["r"] }, { path = "~/b/", access = 1 },
+                 { path = ["~/c/"], access = "none" }, { path = "~/d/*", access = "r" }]
+        [agents.claude-code]
+        paths = { path = "~/src/", access = "rwx" }
+    """)
+    for expected in ('agy: paths must be a list of ', 'antigravity: github_token must be true or false',
+                     'antigravity: ~/src/: each path needs exactly path and access',
+                     "antigravity: {'path': 7, 'access': 'r'}: path must be a string",
+                     f'antigravity: {machine.home}/a/: access must be none, r, rx, rw or rwx, not [',
+                     f'antigravity: {machine.home}/b/: access must be none, r, rx, rw or rwx, not 1',
+                     "antigravity: {'path': ['~/c/'], 'access': 'none'}: path must be a string",
+                     'antigravity: ~/d/*: ', 'claude-code: paths must be a list of '):
+        assert [p for p in problems if p.startswith(expected)], (expected, problems)
+    assert len(problems) == 9
