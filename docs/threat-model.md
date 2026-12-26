@@ -74,9 +74,11 @@ real package and an enforcing kernel, once per agent, with stand-ins for the ven
 and placeholder files. Every refused probe is first run outside the guard, where it must work.
 
 "By configuration, not tested" means that a rule exists and nobody has shown here that it
-holds. The installed check (`tools/check.sh`) probes some of these (Docker, systemd, the Secret
-Service, the hand-off), but doesn't show that the same probe works outside the guard, so it
-doesn't count.
+holds.
+
+The installed check (`tools/check.sh`) repeats a part of this on the owner's machine: it tries
+each probe outside the guard first, and says "nothing to check" where that already fails. The
+tests run it too, on a machine where every one of its probes has something to find.
 
 | ID | What must not happen | Prevented by | Test | Status |
 | --- | --- | --- | --- | --- |
@@ -93,9 +95,10 @@ doesn't count.
 | R5 | Reading another agent's state or login (Desktop shares `~/.claude` with Claude Code) | path rule | `test_other_agents_state_is_unreadable` | tested |
 | R6 | Inheriting secrets from the environment | launcher's list of allowed variables | `test_environment_is_an_allowlist` | tested |
 | R7 | Seeing the owner's other terminals | namespace | `test_other_terminals_do_not_exist` | tested |
-| R8 | Reading the wallet's or keyring's files | path rule | - | by configuration, not tested |
-| R9 | Asking KWallet or the Secret Service for secrets (except A4) | D-Bus rule | - | by configuration, not tested |
+| R8 | Reading the wallet's files | path rule | `test_every_probe_of_the_check_is_refused` | tested |
+| R9 | Asking the Secret Service for secrets | D-Bus rule | `test_every_probe_of_the_check_is_refused` | tested |
 | R10 | Reading other processes' memory or environment, or signalling them | path, ptrace and signal rules | - | by configuration, not tested |
+| R11 | Asking KWallet for secrets (except A4), reading the keyring's files | D-Bus rule, path rule | - | by configuration, not tested |
 | W1 | Changing shell startup files | path rule | `test_shell_startup_files_are_not_writable` | tested |
 | W2 | Adding a login autostart entry or a systemd user unit | path rule | `test_nothing_can_be_set_to_start_by_itself` | tested |
 | W3 | Changing `~/.gitconfig` | path rule | `test_global_git_config_is_not_writable` | tested |
@@ -108,10 +111,11 @@ doesn't count.
 | W10 | The owner's policy granting one of these by mistake | refused by `harness-guard-apply` | `test_a_policy_that_grants_too_much_is_not_installed` | tested |
 | X1 | Starting `sudo`, `su`, `pkexec`, `newgrp` or `sg` | path rule | `test_programs_that_become_root_do_not_start` | tested |
 | X2 | A setuid program giving privileges | no_new_privs | `test_no_new_privs_is_set` | tested |
-| X3 | Using the Docker or containerd socket | path rule | - | by configuration, not tested |
+| X3 | Using the Docker socket | path rule | `test_every_probe_of_the_check_is_refused` | tested |
 | X4 | Calling systemd or other D-Bus services (an installed one can be started by name, but not called) | path rule, D-Bus rule | - | by configuration, not tested |
 | X5 | Mounting anything but the launcher's private view | mount rule | - | by configuration, not tested |
 | X6 | Using the graphics card's or sound devices directly | path rule | - | by configuration, not tested |
+| X7 | Using the containerd socket | path rule | - | by configuration, not tested |
 | A1 | (Allowed) Writing and running programs in `~/src` | - | `test_work_area_is_writable_and_executable` | accepted |
 | A2 | (Allowed) Connecting to any host | - | `test_outgoing_connections_work` | accepted |
 

@@ -68,7 +68,7 @@ Maintainer: $(git log -1 --format='%an <%ae>')
 Section: admin
 Priority: optional
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: python3 (>= 3.11), python3-gi, gir1.2-glib-2.0, python3-pyqt6, python3-pyqt6.qtqml,
+Depends: python3 (>= 3.14), python3-gi, gir1.2-glib-2.0, python3-pyqt6, python3-pyqt6.qtqml,
  python3-pyqt6.qtquick, qml6-module-qtquick, qml6-module-qtquick-controls,
  qml6-module-qtquick-dialogs, qml6-module-qtquick-layouts, qml6-module-qtquick-shapes,
  apparmor, pkexec, acl, e2fsprogs, kmod, libglib2.0-bin, gsettings-desktop-schemas, systemd,

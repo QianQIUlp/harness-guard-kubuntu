@@ -1,4 +1,5 @@
-// The installed check as a picture: one dot per check, failures spelled out.
+// The installed check as a picture: one dot per check, failures spelled out. A warning (a
+// gap the owner chose) is a hollow dot in ink, spelled out too: red stays for failures.
 import QtQuick
 import QtQuick.Controls.Basic as Q
 import QtQuick.Layouts
@@ -8,6 +9,7 @@ Item {
     property var nav
     readonly property var lines: guard.checkLines.filter(l => l.kind === "ok" || l.kind === "fail")
     readonly property int failed: lines.filter(l => l.kind === "fail").length
+    readonly property bool warned: guard.checkLines.some(l => l.kind === "warn")
     readonly property bool running: guard.checkExit === -2
 
     Flickable {
@@ -41,7 +43,7 @@ Item {
                     wrapMode: Text.WordWrap
                     text: page.running ? "Checking<br><font face='" + Theme.serif + "'><i>" + page.lines.length + " so far…</i></font>"
                         : guard.checkExit < 0 ? "Not checked yet."
-                        : page.failed === 0 ? "Every check<br><font face='" + Theme.serif + "'><i>holds.</i></font>"
+                        : page.failed === 0 ? "Every check<br><font face='" + Theme.serif + "'><i>" + (page.warned ? "holds, with a warning." : "holds.") + "</i></font>"
                         : page.failed + " of " + page.lines.length + " checks<br><font face='" + Theme.serif
                           + "' color='" + Theme.red + "'><i>fail.</i></font>"
                 }
@@ -90,6 +92,7 @@ Item {
                     readonly property var checks: modelData.items.filter(l => l.kind === "ok" || l.kind === "fail")
                     readonly property var notes: modelData.items.filter(l => l.kind === "info")
                     readonly property var fails: checks.filter(l => l.kind === "fail")
+                    readonly property var warns: modelData.items.filter(l => l.kind === "warn")
                     Layout.fillWidth: true
                     spacing: 10
 
@@ -111,15 +114,15 @@ Item {
                             Layout.fillWidth: true
                             spacing: 7
                             Repeater {
-                                model: section.checks
+                                model: section.checks.concat(section.warns)
                                 Item {
                                     required property var modelData
                                     width: 11
                                     height: 11
-                                    Dot { anchors.centerIn: parent; width: 9; height: 9; good: parent.modelData.kind === "ok" }
+                                    Dot { anchors.centerIn: parent; width: 9; height: 9; good: parent.modelData.kind !== "fail"; hollow: parent.modelData.kind === "warn" }
                                     MouseArea { id: hover; anchors.fill: parent; hoverEnabled: true }
                                     Q.ToolTip.visible: hover.containsMouse
-                                    Q.ToolTip.text: modelData.text.replace(/^(ok|FAIL) +/, "")
+                                    Q.ToolTip.text: modelData.text.replace(/^(ok|FAIL|warn) +/, "")
                                 }
                             }
                         }
@@ -129,13 +132,13 @@ Item {
                         }
                     }
                     Repeater {
-                        model: section.fails
+                        model: section.fails.concat(section.warns)
                         Text {
                             required property var modelData
                             Layout.fillWidth: true
                             Layout.leftMargin: 282
-                            text: modelData.text.replace(/^FAIL +/, "")
-                            color: Theme.red
+                            text: modelData.text.replace(/^(FAIL|warn) +/, "")
+                            color: modelData.kind === "fail" ? Theme.red : Theme.ink
                             font.family: Theme.mono
                             font.pixelSize: 13
                             wrapMode: Text.Wrap

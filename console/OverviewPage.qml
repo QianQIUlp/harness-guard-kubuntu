@@ -178,7 +178,8 @@ Item {
                                 width: parent.width - 52
                                 text: cell.st === "released" ? "Released by you; it runs unguarded."
                                       : cell.st === "open"
-                                      ? (!cell.modelData.guarded ? "Its entry point no longer runs the launcher." : "Its profile is not enforcing.")
+                                      ? (cell.modelData.incomplete ? "Guarding it stopped halfway."
+                                         : !cell.modelData.guarded ? "Its entry point no longer runs the launcher." : "Its profile is not enforcing.")
                                       : cell.paths.map(p => p.path + " " + (p.access === "none" ? "⊘" : p.access.toUpperCase())).join("   ")
                                 color: cell.st === "open" ? cell.fore : Theme.soft(cell.st)
                                 font.family: cell.st === "open" ? Theme.serif : Theme.mono

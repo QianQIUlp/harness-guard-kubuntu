@@ -6,6 +6,9 @@ entry = "~/.local/bin/claude"
 # The console shows the first version number this prints (run as the owner).
 version = ["/usr/bin/readlink", "~/.local/state/claude/guard-bin/claude"]
 profile = "claude-code-guard"
+# Claude Desktop also runs what is set up here and in ~/.claude.json (hooks, MCP servers,
+# plugins, skills), so harness-guard-setup warns when only one of the two is guarded.
+shares = "~/.claude"
 # The console starts it in a terminal, in a folder you pick.
 terminal = true
 exec = "~/.local/bin/claude"  # inside the private view below

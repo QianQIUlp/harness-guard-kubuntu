@@ -135,6 +135,7 @@ Item {
                         text: page.st === "running" ? "Held by " + page.agent.profile + ". Reach changes load while it runs."
                             : page.st === "idle" ? "Held, at rest. It starts through the launcher, never around it."
                             : page.st === "released" ? "Released by you: it runs as its vendor ships it, unguarded. Guard it again in Settings."
+                            : page.agent.incomplete ? "Guarding or releasing it stopped halfway. Guard it again, or release it, in Settings."
                             : !page.agent.guarded ? page.agent.entry + " no longer runs the launcher. Guard it again in Settings."
                             : page.agent.profile + " is not enforcing. Reinstall the package."
                         color: Theme.soft(page.st)
