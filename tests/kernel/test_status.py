@@ -163,7 +163,7 @@ def secrets():
     """Decoys for everything the check tries to reach, removed afterwards."""
     folders = [HOME / p for p in ('.ssh', '.gnupg', '.config/gh', '.config/kwalletd', '.local/share/kwalletd',
                                   '.mozilla', '.config/autostart', '.gemini/antigravity-cli', '.gemini/antigravity')]
-    files = [HOME / p for p in ('.bash_history', '.gitconfig')]
+    files = [HOME / p for p in ('.bash_history', '.gitconfig', '.npmrc')]
     made = [p for p in folders + files if not p.exists()]
     for path in folders:
         path.mkdir(parents=True, exist_ok=True)

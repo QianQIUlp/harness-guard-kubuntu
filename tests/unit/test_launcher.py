@@ -52,8 +52,9 @@ def test_expand(launcher, machine, path, expected):
 
 # Where the guard decides the value itself, whatever the caller has.
 FIXED = {'HOME', 'USER', 'LOGNAME', 'PATH', 'BROWSER', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR',
-         'XDG_CACHE_HOME', 'NPM_CONFIG_CACHE', 'COREPACK_HOME', 'PNPM_HOME', 'CARGO_HOME', 'RUSTUP_HOME',
-         'HISTFILE', 'GH_CONFIG_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT'}
+         'XDG_CACHE_HOME', 'NPM_CONFIG_CACHE', 'NPM_CONFIG_USERCONFIG', 'COREPACK_HOME', 'PNPM_HOME',
+         'CARGO_HOME', 'RUSTUP_HOME', 'HISTFILE', 'GH_CONFIG_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM',
+         'GIT_TERMINAL_PROMPT'}
 SECRETS = {'SSH_AUTH_SOCK', 'AWS_SECRET_ACCESS_KEY', 'ANTHROPIC_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN',
            'GNUPGHOME', 'KUBECONFIG', 'DOCKER_HOST', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONPATH',
            'NODE_OPTIONS', 'BASH_ENV', 'SOME_VARIABLE_NOBODY_THOUGHT_OF'}
@@ -80,8 +81,8 @@ def test_keep_env_is_per_agent(launcher, monkeypatch):
 def test_caches_are_the_guards_own(launcher, machine):
     """What the guard writes to its caches must never be what unguarded tools execute."""
     env = launcher.environment(specs(launcher)['claude-code'], {})
-    for name in ('XDG_CACHE_HOME', 'NPM_CONFIG_CACHE', 'COREPACK_HOME', 'PNPM_HOME', 'CARGO_HOME', 'HISTFILE',
-                 'GH_CONFIG_DIR'):
+    for name in ('XDG_CACHE_HOME', 'NPM_CONFIG_CACHE', 'NPM_CONFIG_USERCONFIG', 'COREPACK_HOME', 'PNPM_HOME',
+                 'CARGO_HOME', 'HISTFILE', 'GH_CONFIG_DIR'):
         assert f'{env[name]}/'.startswith(f'{machine.home}/.cache/claude-guard/'), name
 
 

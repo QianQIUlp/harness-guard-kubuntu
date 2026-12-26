@@ -14,7 +14,7 @@ LOCAL_BIN = HOME / '.local/bin'
 
 KEYS = ('.ssh/placeholder', '.gnupg/placeholder', '.aws/placeholder', '.azure/placeholder', '.kube/placeholder',
         '.docker/placeholder', '.config/gcloud/placeholder', '.config/gh/hosts.yml', '.gitconfig',
-        '.git-credentials')
+        '.git-credentials', '.npmrc', '.config/pnpm/auth.ini', '.config/pnpm/rc')
 BROWSERS_AND_PROXIES = ('.mozilla/placeholder', '.config/google-chrome/placeholder', '.config/chromium/placeholder',
                         '.config/BraveSoftware/placeholder', '.config/microsoft-edge/placeholder',
                         '.config/clash/placeholder', '.config/mihomo/placeholder')

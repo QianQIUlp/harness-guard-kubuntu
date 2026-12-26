@@ -88,7 +88,7 @@ tests run it too, on a machine where every one of its probes has something to fi
 | G4 | The launcher starts an agent whose profile is missing or only complaining | label check | - | by configuration, not tested |
 | G5 | A guarded vendor program that is run directly has no guard | profile attached to its path | - | by configuration, not tested |
 | G6 | An agent other than Claude uses the hand-off, or a terminal is handed over | path rule, label check | - | by configuration, not tested |
-| R1 | Reading SSH and GPG keys, cloud and Docker logins, `~/.config/gh`, `~/.gitconfig` | path rule | `test_keys_and_credentials_are_unreadable` | tested |
+| R1 | Reading SSH and GPG keys, cloud, Docker and package registry logins, `~/.config/gh`, `~/.gitconfig` | path rule | `test_keys_and_credentials_are_unreadable` | tested |
 | R2 | Reading browser profiles or proxy settings | path rule | `test_browser_and_proxy_data_is_unreadable` | tested |
 | R3 | Reading shell history | path rule | `test_shell_history_is_unreadable` | tested |
 | R4 | Reading an ordinary document outside the work areas | path rule | `test_ordinary_documents_are_unreadable` | tested |
@@ -182,8 +182,6 @@ Not decided, or not solved yet.
   home folder. There is a known case in which a guard doesn't keep files on another mounted disk
   unreadable, and it isn't fixed yet. Until then, don't mount a disk with private files while
   an agent runs.
-- **Package registry settings are readable.** Every agent can read `~/.npmrc` and
-  `~/.config/pnpm/auth.ini`. Both can hold a registry login, which would then be readable too.
 - **Desktop can create `~/.local/bin/claude.tmp.*`** in the real folder while Claude Code is guarded,
   because it has no private view of it and Claude Code's updater uses that name. It can't replace
   `claude` itself (W6), and nothing runs a file of that name on its own.

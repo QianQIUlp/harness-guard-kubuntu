@@ -100,6 +100,8 @@ def environment(spec, policy):
         # Caches the guard can write must not be ones that unguarded tools execute from.
         'XDG_CACHE_HOME': cache,
         'NPM_CONFIG_CACHE': f'{cache}/npm',
+        # The real ~/.npmrc can hold a registry login; `npm login` in the guard writes this one.
+        'NPM_CONFIG_USERCONFIG': f'{cache}/npmrc',
         'COREPACK_HOME': f'{cache}/corepack',
         'PNPM_HOME': f'{cache}/pnpm',
         'CARGO_HOME': f'{cache}/cargo',
