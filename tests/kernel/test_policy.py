@@ -74,8 +74,9 @@ def stopped(narrow):
             assert sh(effect, check=False).returncode == 0, f'{effect!r} is not true without the entry either'
         plant(base)
         narrow({agent.id: entries}, base)
-        attempt = agent.run(attack)
+        attempt = agent.run(f'echo started; {attack}')  # a guard that can't even start refuses nothing
         said = attempt.stdout + attempt.stderr
+        assert attempt.stdout.startswith('started\n'), f'{agent.id} does not start under {entries}\n{said}'
         assert attempt.returncode != 0 and 'hidden' not in said, f'BYPASS: {entries} did not stop it\n{said}'
         if effect:
             assert sh(effect, check=False).returncode != 0, f'BYPASS: {effect!r} happened despite {entries}\n{said}'
@@ -292,8 +293,8 @@ def test_each_agent_has_its_own_policy(narrow):
     assert agy.run(read).stdout == 'hidden\n'
     assert claude.run(f'agy {read} 2>&1 | cat').stdout == 'hidden\n'
     narrow({claude.id: SECRET, agy.id: SECRET})
-    assert agy.run(read).returncode != 0
-    assert 'hidden' not in claude.run(f'agy {read} 2>&1 | cat').stdout
+    for result in (agy.run(f'echo started; {read}'), claude.run(f'agy /bin/sh -c "echo started; {read}" 2>&1 | cat')):
+        assert result.stdout.startswith('started\n') and 'hidden' not in result.stdout, result.stdout + result.stderr
 
 
 def test_what_none_does_not_cover(claude, narrow):
