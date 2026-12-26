@@ -88,10 +88,14 @@ echo "policy:"
 
 echo "launcher:"
 # Only guarded agents go through the launcher; one you released runs as its vendor shipped it.
-guarded=$(/usr/sbin/harness-guard-setup status --json 2>/dev/null | python3 -c '
+agents_with() {  # those whose FIELD in the receipts' status is true or not empty
+    /usr/sbin/harness-guard-setup status --json 2>/dev/null | python3 -c '
 import json, sys
-print(" ".join(a["agent"] for a in json.load(sys.stdin)["agents"] if a["guarded"]))' 2>/dev/null)
-is_guarded() { case " $guarded " in *" $1 "*) return 0;; esac; return 1; }
+print("", *(a["agent"] for a in json.load(sys.stdin)["agents"] if a[sys.argv[1]]), "")' "$1" 2>/dev/null
+}
+guarded=$(agents_with guarded)
+missing=$(agents_with missing)
+is_guarded() { case $guarded in *" $1 "*) return 0;; esac; return 1; }
 skip() { echo "  info  $1 is not guarded here; its launcher checks are skipped"; }
 # Its folder is writable by you (and, for the private one, by Claude's guard), so the file
 # itself must be root's, unchangeable, and the launcher's.
@@ -109,8 +113,13 @@ if is_guarded agy; then
     forwarder agy ~/.local/bin/agy
     forwarder agy ~/.local/state/claude/guard-bin/agy
     ~/.local/bin/agy --version >/dev/null && ok "agy --version through the launcher" || bad "agy --version"
-    # The hand-off must be running and refuse callers outside the guards it lists.
-    python3 - <<'PY' && echo "  ok    the agy hand-off is running and refuses unguarded callers" \
+    # The hand-off must be running and refuse callers outside the guards it lists. Where it could
+    # not be set up and nobody answers (a stopped socket leaves its file), there is nothing to
+    # refuse, and the receipts below warn about it.
+    if [ "${missing#* agy }" != "$missing" ] \
+        && ! /bin/sh -c "$(connect "$run/harness-guard-handoff.sock")" 2>/dev/null; then
+        info "the agy hand-off is not set up here"
+    else python3 - <<'PY' && echo "  ok    the agy hand-off is running and refuses unguarded callers" \
         || { echo "  FAIL  agy hand-off (systemctl --user status harness-guard-handoff.socket)"; status=1; }
 import json, os, socket
 request = json.dumps({'agent': 'agy', 'args': ['--version']}).encode()
@@ -121,6 +130,7 @@ with socket.socket(socket.AF_UNIX) as conn:
                     [null, null, null, os.open('.', os.O_RDONLY | os.O_DIRECTORY)])
     raise SystemExit(conn.recv(4, socket.MSG_WAITALL) != (126).to_bytes(4, 'big', signed=True))
 PY
+    fi
 else skip agy; fi
 desktop=~/.local/share/applications/antigravity.desktop
 if is_guarded antigravity; then

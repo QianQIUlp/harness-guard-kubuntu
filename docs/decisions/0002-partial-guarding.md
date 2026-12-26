@@ -1,4 +1,4 @@
-# 0002: Guarding only some agents is allowed, and never silent
+# Guarding only some agents is allowed, and never silent
 
 Accepted, December 2026. Code: `survey()` in [`bin/harness-guard-setup`](../../bin/harness-guard-setup),
 `shares` in [`agents/*.toml`](../../agents).

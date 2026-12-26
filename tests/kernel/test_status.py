@@ -271,6 +271,51 @@ def test_killed_while_guarding_is_reported(agy_released):
     assert sh(f'{AGY.entry} {LABEL}').stdout == f'{AGY.profile} (enforce)\n'
 
 
+def test_without_the_vsock_module_claude_desktop_is_guarded_all_the_same(desktop_released):
+    """The module only serves Cowork's VM. modprobe really fails here, by a rule of its own."""
+    rule = '/etc/modprobe.d/harness-guard-test.conf'
+    loaded, warning = 'test -d /sys/module/vhost_vsock', "  warn  claude-desktop: Cowork's VM will not start: "
+    before = sh('ls -A /etc/modules-load.d /etc/udev/rules.d; getfacl -cp /dev/vhost-vsock').stdout
+    assert sh(loaded, check=False).returncode != 0  # released, so unloaded again
+    try:
+        sh(f'echo install vhost_vsock /bin/false | sudo tee {rule}')
+        guarded = sh(f'sudo {SETUP} guard claude-desktop')
+        line, = (line for line in guarded.stdout.splitlines() if line.startswith(warning))
+        assert 'modprobe' in line and line.endswith('(to try again: sudo harness-guard-setup guard claude-desktop)')
+        assert sh(loaded, check=False).returncode != 0
+        assert sh(f'{DESKTOP.entry} {LABEL}').stdout == f'{DESKTOP.profile} (enforce)\n'
+        status = sh(f'{SETUP} status').stdout
+        assert '  ok    claude-desktop: guarded since' in status and warning in status
+        assert warning in sh(CHECK, check=False).stdout
+        sh(f'sudo {SETUP} release claude-desktop')
+        assert sh('ls -A /etc/modules-load.d /etc/udev/rules.d; getfacl -cp /dev/vhost-vsock').stdout == before
+        sh(f'sudo {SETUP} guard claude-desktop')
+    finally:
+        sh(f'sudo rm -f {rule}')
+    assert warning not in sh(f'sudo {SETUP} guard claude-desktop').stdout + sh(f'{SETUP} status').stdout
+    sh(loaded)
+
+
+def test_without_the_hand_off_agy_is_guarded_and_claude_cannot_start_it(agy_released):
+    """Why the socket is an extra: without it, agy does not start in Claude's guard at all."""
+    wants, warning = '/etc/systemd/user/sockets.target.wants', '  warn  agy: Claude cannot start agy: '
+    sh(f'sudo mkdir -p {wants} && sudo chattr +i {wants}')
+    try:
+        assert warning in sh(f'sudo {SETUP} guard agy').stdout
+        assert sh(f'{AGY.entry} {LABEL}').stdout == f'{AGY.profile} (enforce)\n'
+        attempt = CLAUDE.run(f'{AGY.entry} {LABEL} </dev/null | cat')
+        assert not attempt.stdout and 'cannot hand agy off' in attempt.stderr, attempt
+        status, check = sh(f'{SETUP} status').stdout, sh(CHECK, check=False).stdout
+        assert '  ok    agy: guarded since' in status and warning in status
+        assert 'FAIL  agy hand-off' not in check
+        assert warning in check and '  info  the agy hand-off is not set up here' in check
+    finally:
+        sh(f'sudo chattr -i {wants}')
+    assert warning not in sh(f'sudo {SETUP} guard agy').stdout + sh(f'{SETUP} status').stdout
+    assert CLAUDE.run(f'{AGY.entry} {LABEL} </dev/null | cat').stdout == f'{AGY.profile} (enforce)\n'
+    assert '  ok    the agy hand-off is running and refuses unguarded callers' in sh(CHECK, check=False).stdout
+
+
 # Guarding only some of the agents that share settings (docs/decisions/0002-partial-guarding.md)
 
 def test_the_gap_between_a_guarded_and_a_released_agent(desktop_released):

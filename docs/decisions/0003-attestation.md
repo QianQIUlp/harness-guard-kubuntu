@@ -1,4 +1,4 @@
-# 0003: Ask the kernel what it enforces, by hash
+# Ask the kernel what it enforces, by hash
 
 Accepted, December 2026. Code: `verify()` and `install()` in
 [`bin/harness-guard-apply`](../../bin/harness-guard-apply).

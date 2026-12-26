@@ -116,6 +116,8 @@ Item {
                     // Guarded, but its entry point no longer runs the launcher (a vendor reinstall).
                     property bool broken: receipt.modelData.guarded
                         && guard.agents.some(a => a.id === receipt.modelData.agent && !a.guarded)
+                    // Guarded, but a convenience could not be set up (Cowork's VM, the hand-off to agy).
+                    property var missing: receipt.modelData.missing || []
                     Layout.fillWidth: true
                     Layout.topMargin: 18
                     spacing: 6
@@ -151,7 +153,7 @@ Item {
                             onClicked: receipt.open = !receipt.open
                         }
                         TextAction {
-                            visible: receipt.broken || receipt.incomplete
+                            visible: receipt.broken || receipt.incomplete || receipt.missing.length > 0
                             enabled: guard.setup.busy === "" && !(guard.running[receipt.modelData.agent] > 0)
                             accent: true
                             text: "Guard again"
@@ -167,10 +169,10 @@ Item {
                             onClicked: guard.setupAgent(release ? "release" : "guard", receipt.modelData.agent)
                         }
                     }
-                    Text {  // unguarded, next to a guarded agent that can write its settings
+                    Text {  // also when unguarded, next to a guarded agent that can write its settings
                         Layout.fillWidth: true
                         visible: text !== ""
-                        text: receipt.modelData.warning || ""
+                        text: receipt.missing.concat(receipt.modelData.warning || []).join("\n")
                         color: Theme.ink
                         font.family: Theme.serif
                         font.italic: true

@@ -105,6 +105,7 @@ class SetupMachine:
         self.running = []  # profiles of running agents
         self.changes = 0        # made by the program so far
         self.interrupt = None   # called with that number before each change; may raise OSError
+        self.has_vsock = True   # the kernel has the vhost_vsock module
         self.receipts = self.root / 'var/lib/harness-guard/receipts'
         self.released = self.root / 'var/lib/harness-guard/released'
 
@@ -255,6 +256,8 @@ class SetupMachine:
                 state.started.append(path)
             elif 'stop' in args and path in state.started:
                 state.started.remove(path)
+        elif name == 'setfacl' and not os.path.exists(path):
+            return f'setfacl: {path}: No such file or directory\n', 1
         elif name == 'setfacl' and args[0] == '-m':
             state.acl[path] = [f'user:{args[1].split(":")[1]}:rw-', 'mask::rw-']  # it adds the mask by itself
         elif name == 'setfacl' and args[0] == '-x':
@@ -262,6 +265,8 @@ class SetupMachine:
             state.acl[path] = [e for e in state.acl.get(path, []) if not e.startswith(entry)]
         elif name == 'setfacl' and args[0] == '-b':
             state.acl.pop(path, None)
+        elif name == 'modprobe' and not self.has_vsock:
+            return f'modprobe: FATAL: Module {path} not found in directory /lib/modules/7.0.0\n', 1
         elif name == 'modprobe':
             if ('-r' not in args) != (path in state.modules):
                 (state.modules.remove if '-r' in args else state.modules.append)(path)

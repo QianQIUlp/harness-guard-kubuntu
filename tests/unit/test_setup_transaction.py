@@ -22,7 +22,7 @@ def machine(machine):
 def fail_once(at):
     def interrupt(change):
         if change == at:
-            raise OSError(5, f'change {at} failed')
+            raise OSError(5, f'change {at}\nfailed')  # some tools print more than one line
     return interrupt
 
 
@@ -68,32 +68,188 @@ def assert_open(machine, agent):
     assert not report(machine, agent)['guarded']
 
 
-@pytest.mark.parametrize('agent', AGENTS)
-def test_a_failing_step_is_undone(machine, agent):
-    before, failed = machine.snapshot(), set()
-    apply = machine.setup.apply
+def warnings(output):
+    return [line for line in output.splitlines() if line.startswith('  warn  ')]
+
+
+@pytest.fixture
+def failures(machine):
+    """The steps of a plan that failed since this was last cleared."""
+    apply, failures = machine.setup.apply, {}
 
     def note(item, content):
         try:
             apply(item, content)
         except Exception:
-            failed.add(machine.setup.key(item))
+            failures[machine.setup.key(item)] = item
             raise
     machine.setup.apply = note
-    steps = {machine.setup.key(item) for item in machine.setup.plan(agent)}
+    return failures
+
+
+def assert_guarded_without(machine, agent, failures, output):
+    """AGENT is guarded; guard, status and the receipt each name every extra in FAILURES."""
+    now = machine.cli('status')[1]
+    assert f'  ok    {agent}: guarded since' in now, now
+    lost = {item['extra'] for item in failures.values()}
+    for text in (output, now):
+        lines = [line for line in warnings(text) if line.startswith(f'  warn  {agent}: ')]
+        assert len(lines) == len(lost), text
+        for what in lost:
+            line, = (line for line in lines if line.startswith(f'  warn  {agent}: {what}: '))
+            assert 'failed' in line and f'sudo harness-guard-setup guard {agent}' in line
+    about = report(machine, agent)
+    assert about['guarded'] and not about['incomplete'] and len(about['missing']) == len(lost)
+    assert sum('did not work' in item['text'] for item in about['items']) == len(failures)
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_a_failing_step_is_undone_and_a_failing_extra_is_reported(machine, agent, failures):
+    before, failed = machine.snapshot(), set()
+    steps = {machine.setup.key(item): 'extra' in item for item in machine.setup.plan(agent)}
 
     for status, output in each_change(machine, fail_once, 'guard', agent):
-        if status == 0:  # what failed is optional: the hand-off socket starts at the next login
-            assert 'starts at your next login' in output or agent == 'agy', output
-            assert report(machine, agent)['guarded']
+        if status == 0:
+            assert all(steps[step] for step in failures), output
+            assert_guarded_without(machine, agent, failures, output)
             assert machine.cli('release', '--all')[0] == 0
         else:
+            assert not any(steps[step] for step in failures), output
             assert 'failed' in output  # the original error
             assert 'changed since' not in output  # nobody else did anything here
             assert_open(machine, agent)
             assert not list(machine.receipts.iterdir())
         assert_put_back(machine, before, output)
-    assert failed == steps  # every step of the plan has failed at least once
+        failed |= set(failures)
+        failures.clear()
+    assert failed == set(steps)  # every step of the plan has failed at least once
+
+
+def test_which_steps_are_extras(machine):
+    """Spelled out, because the tests above believe the plan: an entry point marked as an extra
+    would leave an agent unguarded and called guarded."""
+    setup = machine.setup
+    extras = {agent: [setup.key(item) for item in setup.plan(agent) if 'extra' in item] for agent in AGENTS}
+    assert extras == {
+        'claude-code': [], 'antigravity': [],
+        'agy': [('unit', None, None)],
+        'claude-desktop': [('file', setup.VSOCK_MODULE, None), ('file', setup.VSOCK_RULE, None),
+                           ('module', None, 'vhost_vsock'), ('acl', setup.VSOCK, None)]}
+
+
+@pytest.mark.parametrize('then', ['release', 'guard'])
+@pytest.mark.parametrize('agent', ['claude-desktop', 'agy'])
+def test_extras_that_stop_halfway(machine, agent, failures, then):
+    """One change of an extra fails and so does every later one, up to the end of the plan: the
+    agent is guarded, guarding again completes it, and releasing it finds what was half done."""
+    before = machine.snapshot()
+    assert machine.cli('guard', agent)[0] == 0
+    guarded = machine.snapshot(times=False)
+    assert machine.cli('release', '--all')[0] == 0
+    tool, halfway = machine.tool, 0
+
+    def works_again(name, args):
+        if name == 'harness-guard-apply':
+            machine.interrupt = None
+        return tool(name, args)
+    machine.tool = works_again
+
+    for status, output in each_change(machine, fail_from, 'guard', agent):
+        if status == 0:
+            assert_guarded_without(machine, agent, failures, output)
+            halfway += bool(failures) and machine.snapshot(times=False) != guarded
+            if then == 'guard':
+                failures.clear()
+                status, output = machine.cli('guard', agent)
+                assert status == 0
+                assert_guarded_without(machine, agent, {}, output)
+                assert machine.snapshot(times=False) == guarded
+        assert machine.cli('release', '--all')[0] == 0
+        assert_put_back(machine, before, output)
+        failures.clear()
+    assert halfway >= sum('extra' in item for item in machine.setup.plan(agent))
+
+
+def test_a_machine_without_the_module_can_guard_claude_desktop(machine):
+    machine.has_vsock = False
+    device = machine.root / 'dev/vhost-vsock'
+    device.unlink()
+    before = machine.snapshot()
+    expected = ("  warn  claude-desktop: Cowork's VM will not start: /usr/sbin/modprobe vhost_vsock: modprobe: FATAL: "
+                'Module vhost_vsock not found in directory /lib/modules/7.0.0; '
+                f'/usr/bin/setfacl -m u:1000:rw {device}: setfacl: {device}: No such file or directory '
+                '(to try again: sudo harness-guard-setup guard claude-desktop)')
+    for command in ('guard', '--detected'), ('guard', 'claude-desktop'), ('status',):
+        status, output = machine.cli(*command)  # exit status 0: every guard holds
+        assert status == 0 and warnings(output) == [expected]
+        assert machine.desktop.read_bytes() == machine.forwarder('claude-desktop')
+    status, output = machine.cli('guard', 'claude-code')
+    assert status == 0 and not warnings(output)  # that was about another agent
+    assert machine.cli('release', '--all')[0] == 0
+    assert machine.snapshot() == before
+
+
+def test_a_module_that_is_loaded_already_is_enough(machine):
+    """After a kernel upgrade, the running kernel's modules may be gone from the disk."""
+    assert machine.cli('guard', 'claude-desktop')[0] == 0
+    machine.has_vsock = False
+    status, output = machine.cli('guard', 'claude-desktop')
+    assert status == 0 and not warnings(output)
+
+
+def rules_in_a_linked_folder(machine):
+    rules = machine.root / 'etc/udev/rules.d'
+    rules.rename(rules.with_name('elsewhere'))
+    rules.symlink_to('elsewhere')
+
+    def mend():
+        rules.unlink()
+        rules.with_name('elsewhere').rename(rules)
+    return 'symlink', mend
+
+
+def rule_too_large_for_a_receipt(machine):
+    rule = machine.root / 'etc/udev/rules.d/70-claude-vhost-vsock.rules'
+    machine.file(rule, b'# mine\n' * (1 << 18))
+    return 'too large', rule.unlink
+
+
+@pytest.mark.parametrize('start', [rules_in_a_linked_folder, rule_too_large_for_a_receipt])
+def test_an_extra_whose_original_cannot_be_recorded_is_left_alone(machine, start):
+    """It could not be put back, so it is not touched, and that is no reason not to guard."""
+    why, mend = start(machine)
+    before, rules = machine.snapshot(), machine.root / 'etc/udev/rules.d'
+    content = [p.read_bytes() for p in rules.iterdir()]
+    for _ in range(2):
+        status, output = machine.cli('guard', 'claude-desktop')
+        line, = warnings(output)
+        assert status == 0 and "Cowork's VM will not start after a reboot: " in line and why in line
+        assert [p.read_bytes() for p in rules.iterdir()] == content
+    assert machine.cli('release', '--all')[0] == 0
+    assert machine.snapshot() == before
+
+    assert machine.cli('guard', 'claude-desktop')[0] == 0
+    mend()
+    status, output = machine.cli('guard', 'claude-desktop')
+    rule, = rules.iterdir()
+    assert status == 0 and not warnings(output) and b'setfacl' in rule.read_bytes()
+    assert machine.cli('release', '--all')[0] == 0
+    assert not rule.exists()
+
+
+def test_a_receipt_from_0_7_does_not_make_an_extra_fatal(machine):
+    """Which steps are extras is for this version's plan to say, not for an old receipt."""
+    assert machine.cli('guard', 'claude-desktop')[0] == 0
+    path = machine.receipts / 'claude-desktop.json'
+    receipt = json.loads(path.read_text())
+    for item in receipt['items']:
+        item.pop('extra', None)
+    path.write_text(json.dumps(receipt))
+    machine.state.modules.clear()
+    machine.has_vsock = False
+    status, output = machine.cli('guard', 'claude-desktop')
+    assert status == 0 and "Cowork's VM will not start: " in output
+    assert report(machine, 'claude-desktop')['guarded']
 
 
 @pytest.mark.parametrize('agent', AGENTS)
