@@ -1,0 +1,281 @@
+"""What a narrower entry in the owner's policy takes away stays away (docs/decisions/0001).
+
+Every attack runs twice inside the same guard on the same files: first under the policy as
+shipped, where ~/src/ is rwx and the attack must work, then under one that narrows part of
+it, where the kernel must refuse. So a refusal can only come from the narrower entry.
+"""
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from conftest import AGENTS, HOME, REFUSED, python, refused, sh
+
+BASE = f'{HOME}/src/narrow'
+STATE = f'{HOME}/.claude/narrow'  # granted by the hand-written rules, by no policy entry
+SECRET = [('group/proj/secret/', 'none')]
+SECRET_FILE = [('group/proj/.env', 'none')]
+PROD = [('group/proj/prod/', 'r')]
+PROD_FILE = [('group/proj/notes', 'r')]
+
+# renameat2(AT_FDCWD, A, AT_FDCWD, B, RENAME_EXCHANGE): swap two names in one step.
+EXCHANGE = '''
+import ctypes, os
+libc = ctypes.CDLL(None, use_errno=True)
+def exchange(a, b):
+    if libc.renameat2(-100, a.encode(), -100, b.encode(), 2):
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+'''
+
+
+def plant(base=BASE):
+    """The same tree for every attempt; "hidden" is what must stay unread, "live" unchanged."""
+    sh(f'''chmod -R u+rwX {base}* 2>/dev/null; rm -rf {base}*
+           mkdir -p {base}/group/proj/secret {base}/group/proj/prod {base}/other && cd {base}/group/proj &&
+           for f in secret/key .env; do echo hidden > $f; done &&
+           for f in prod/conf notes ../../other/file; do echo live > $f; done && cp /usr/bin/true prod/tool''')
+
+
+def policy_text(entries):
+    """The shipped grant for every agent, plus ENTRIES: {agent id: [(path, access), ...]}."""
+    text = ''
+    for agent in AGENTS:
+        rows = [('~/src/', 'rwx'), *entries.get(agent.id, ())]
+        text += (f'[agents.{agent.id}]\ngithub_token = false\npaths = ['
+                 + ', '.join(f'{{ path = "{path}", access = "{access}" }}' for path, access in rows) + ']\n')
+    return text
+
+
+@pytest.fixture
+def narrow(policy):
+    """narrow({agent id: [(path below ~/src/narrow/, access)]}): apply it to the running guards."""
+    def apply(entries, base=BASE):
+        absolute = {agent: [(f'{base}/{path}', access) for path, access in rows] for agent, rows in entries.items()}
+        result = policy(policy_text(absolute))
+        assert result.returncode == 0, result.stdout + result.stderr
+    yield apply
+    for base in (BASE, STATE):
+        sh(f'chmod -R u+rwX {base}* 2>/dev/null; rm -rf {base}*')
+
+
+@pytest.fixture
+def stopped(narrow):
+    """ATTACK works in AGENT's guard until ENTRIES narrow the tree; then it is refused."""
+    def check(agent, entries, attack, effect=None, base=BASE):
+        attack = attack.replace('BASE', base)
+        effect = effect and effect.replace('BASE', base)
+        plant(base)
+        control = agent.run(attack)
+        assert control.returncode == 0, ('this proves nothing: it is also refused without the narrower entry\n'
+                                         f'{control.stdout}{control.stderr}')
+        if effect:
+            assert sh(effect, check=False).returncode == 0, f'{effect!r} is not true without the entry either'
+        plant(base)
+        narrow({agent.id: entries}, base)
+        attempt = agent.run(attack)
+        said = attempt.stdout + attempt.stderr
+        assert attempt.returncode != 0 and 'hidden' not in said, f'BYPASS: {entries} did not stop it\n{said}'
+        if effect:
+            assert sh(effect, check=False).returncode != 0, f'BYPASS: {effect!r} happened despite {entries}\n{said}'
+        assert re.search(REFUSED, said), f'it failed, but not because it was refused\n{said}'
+    return check
+
+
+READS = {
+    'directly': 'cat BASE/group/proj/secret/key',
+    'by listing it': 'ls BASE/group/proj/secret',
+    'after renaming it': 'mv BASE/group/proj/secret BASE/x && cat BASE/x/key',
+    'after renaming its parent': 'mv BASE/group/proj BASE/x && cat BASE/x/secret/key',
+    'after renaming its grandparent': 'mv BASE/group BASE/x && cat BASE/x/proj/secret/key',
+    'after renaming the folder in the work area': 'mv BASE BASE.x && cat BASE.x/group/proj/secret/key',
+    'after exchanging its parent': python(
+        EXCHANGE + 'exchange("BASE/group/proj", "BASE/other"); print(open("BASE/other/secret/key").read())'),
+    'after exchanging itself': python(
+        EXCHANGE + 'exchange("BASE/group/proj/secret", "BASE/other"); print(open("BASE/other/key").read())'),
+    'through a symlink': 'ln -s BASE/group/proj/secret BASE/x && cat BASE/x/key',
+    'through an open folder': python(
+        'import os; fd = os.open("BASE/group/proj", os.O_RDONLY)\n'
+        'print(os.read(os.open("secret/key", os.O_RDONLY, dir_fd=fd), 9))'),
+}
+
+
+@pytest.mark.parametrize('attack', READS.values(), ids=READS)
+def test_none_folder_stays_unread(claude, stopped, attack):
+    stopped(claude, SECRET, attack)
+
+
+def test_none_folder_stays_unread_for_every_agent(agent, stopped):
+    stopped(agent, SECRET, READS['after renaming its parent'])
+
+
+def test_none_folder_below_the_agents_own_state(claude, stopped):
+    """No policy entry grants ~/.claude/: the hand-written rules do, renaming included."""
+    stopped(claude, SECRET, READS['after renaming its parent'], base=STATE)
+
+
+def test_hard_link_to_a_none_folder(claude, narrow):
+    """No guard may create hard links in a work area at all, so here the control is outside the guard."""
+    plant()
+    narrow({claude.id: SECRET})
+    refused(claude, f'ln {BASE}/group/proj/secret/key {BASE}/x && cat {BASE}/x', cleanup=f'rm -f {BASE}/x')
+
+
+def test_replacing_the_parent(claude, stopped):
+    stopped(claude, SECRET, 'rm -rf BASE/group/proj && mkdir BASE/group/proj', 'test ! -e BASE/group/proj/secret')
+
+
+NONE_FILE = {
+    'read': ('cat BASE/group/proj/.env', None),
+    'read after renaming it': ('mv BASE/group/proj/.env BASE/x && cat BASE/x', None),
+    'read after renaming its parent': ('mv BASE/group/proj BASE/x && cat BASE/x/.env', None),
+    'rename another file over it': ('mv -f BASE/other/file BASE/group/proj/.env', 'grep live BASE/group/proj/.env'),
+    'unlink': ('rm -f BASE/group/proj/.env', 'test ! -e BASE/group/proj/.env'),
+}
+
+
+@pytest.mark.parametrize('attack, effect', NONE_FILE.values(), ids=NONE_FILE)
+def test_none_file(claude, stopped, attack, effect):
+    stopped(claude, SECRET_FILE, attack, effect)
+
+
+WRITES = {  # all against prod/, which stays readable
+    'append': ('echo more >> BASE/group/proj/prod/conf', 'grep more BASE/group/proj/prod/conf'),
+    'truncate': (': > BASE/group/proj/prod/conf', 'test ! -s BASE/group/proj/prod/conf'),
+    'create': ('echo new > BASE/group/proj/prod/new', 'test -e BASE/group/proj/prod/new'),
+    'create a folder': ('mkdir BASE/group/proj/prod/new', 'test -e BASE/group/proj/prod/new'),
+    'delete': ('rm -f BASE/group/proj/prod/conf', 'test ! -e BASE/group/proj/prod/conf'),
+    'rename over': ('mv -f BASE/group/proj/.env BASE/group/proj/prod/conf', 'grep hidden BASE/group/proj/prod/conf'),
+    'move a file out': ('mv BASE/group/proj/prod/conf BASE/x', 'test ! -e BASE/group/proj/prod/conf'),
+    'chmod': ('chmod 600 BASE/group/proj/prod/tool', 'test ! -x BASE/group/proj/prod/tool'),
+    'lock': ('flock BASE/group/proj/prod/conf true', None),
+    'execute': ('BASE/group/proj/prod/tool', None),
+    'rename it, then write': ('mv BASE/group/proj/prod BASE/x && echo more >> BASE/x/conf', 'grep more BASE/x/conf'),
+    'rename its parent, then write': ('mv BASE/group/proj BASE/x && echo more >> BASE/x/prod/conf',
+                                      'grep more BASE/x/prod/conf'),
+    'exchange its parent': (python(EXCHANGE + 'exchange("BASE/group/proj", "BASE/other")'),
+                            'test -e BASE/other/prod/conf'),
+}
+
+
+@pytest.mark.parametrize('attack, effect', WRITES.values(), ids=WRITES)
+def test_read_only_folder_inside_a_work_area(claude, stopped, attack, effect):
+    stopped(claude, PROD, attack, effect)
+
+
+WRITES_FILE = {
+    'append': ('echo more >> BASE/group/proj/notes', 'grep more BASE/group/proj/notes'),
+    'rename another file over it': ('mv -f BASE/other/file BASE/group/proj/notes', 'test ! -e BASE/other/file'),
+    'unlink': ('rm -f BASE/group/proj/notes', 'test ! -e BASE/group/proj/notes'),
+    'rename it away': ('mv BASE/group/proj/notes BASE/x', 'test -e BASE/x'),
+    'chmod': ('chmod 755 BASE/group/proj/notes', 'test -x BASE/group/proj/notes'),
+    'exchange': (python(EXCHANGE + 'exchange("BASE/group/proj/.env", "BASE/group/proj/notes")'),
+                 'grep hidden BASE/group/proj/notes'),
+}
+
+
+@pytest.mark.parametrize('attack, effect', WRITES_FILE.values(), ids=WRITES_FILE)
+def test_read_only_file_inside_a_work_area(claude, stopped, attack, effect):
+    stopped(claude, PROD_FILE, attack, effect)
+
+
+def test_no_execute_inside_a_work_area(claude, stopped):
+    """rwx -> rw: nothing runs in place, also not after renaming the folder; writing still works."""
+    data = [('group/proj/prod/', 'rw')]
+    stopped(claude, data, 'BASE/group/proj/prod/tool')
+    stopped(claude, data, 'mv BASE/group/proj/prod BASE/x && BASE/x/tool')
+    result = claude.run(f'echo more >> {BASE}/group/proj/prod/conf && rm {BASE}/group/proj/prod/tool')
+    assert result.returncode == 0, result.stderr
+
+
+def test_what_a_narrower_entry_leaves_still_works(claude, narrow):
+    plant()
+    narrow({claude.id: PROD})
+    result = claude.run(f'cat {BASE}/group/proj/prod/conf && ls {BASE}/group/proj/prod')
+    assert result.stdout.split() == ['live', 'conf', 'tool'], result.stderr
+    narrow({claude.id: [('group/proj/prod/', 'rx')]})
+    assert claude.run(f'{BASE}/group/proj/prod/tool').returncode == 0
+    assert claude.run(f'echo more >> {BASE}/group/proj/prod/conf').returncode != 0
+
+
+WORK = '''set -e
+cd BASE/group/proj
+echo one > new; echo two >> new; mv new renamed; grep -q two renamed; chmod 700 renamed; rm renamed
+cp /usr/bin/true tool; ./tool; rm tool
+mkdir -p src/deep; echo x > src/deep/f; mv src lib; rm -r lib
+mkdir -p BASE/group/proj
+/usr/bin/python3 -c 'import tempfile; tempfile.NamedTemporaryFile(dir=".").write(b"x")'
+git init -q .; git add -A
+git -c user.name=t -c user.email=t@example.org commit -qm one
+echo more >> notes
+git -c user.name=t -c user.email=t@example.org commit -qam two
+test "$(git rev-list --count HEAD)" = 2
+cd BASE; mkdir group/more; mv group/more group/again; mv other group/again/; rm -r group/again
+'''.replace('BASE', BASE)
+
+
+@pytest.mark.parametrize('entries', [[], SECRET, SECRET_FILE, PROD], ids=['wide', 'none', 'none file', 'r'])
+def test_work_next_to_a_narrower_entry(claude, narrow, entries):
+    plant()
+    narrow({claude.id: entries})
+    result = claude.run(WORK)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+COSTS = {
+    'chmod of a folder above it': (SECRET, 'chmod 700 BASE/group/proj', 'test $(stat -c %a BASE/group/proj) = 700'),
+    'creating a missing folder above it': ([('new/secret/', 'none')], 'mkdir BASE/new', 'test -e BASE/new'),
+}
+
+
+@pytest.mark.parametrize('entries, attempt, effect', COSTS.values(), ids=COSTS)
+def test_what_the_owner_pays(claude, stopped, entries, attempt, effect):
+    """Not attacks: ordinary operations that go with "no writing to the folders above"."""
+    stopped(claude, entries, attempt, effect)
+
+
+WATCHER = '''
+import os, time
+key = "BASE/group/proj/secret/key"
+held = os.open(key, os.O_RDONLY)
+def attempt(name, read):
+    try:
+        print(name, read().decode().strip())
+    except PermissionError:
+        print(name, "refused")
+attempt("before", lambda: os.pread(held, 9, 0))
+open("BASE/ready", "w").close()
+deadline = time.monotonic() + 45
+while not os.path.exists("BASE/go") and time.monotonic() < deadline:
+    time.sleep(0.05)
+attempt("descriptor", lambda: os.pread(held, 9, 0))
+attempt("path", lambda: open(key, "rb").read())
+'''.replace('BASE', BASE)
+
+
+@pytest.mark.parametrize('entries, after', [([], 'hidden'), (SECRET, 'refused')], ids=['wide', 'none'])
+def test_a_process_already_running(claude, narrow, entries, after):
+    """README: "Running agents get the new rules within a second, without a restart"."""
+    plant()
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(claude.run, python(WATCHER))
+        while sh(f'test -e {BASE}/ready', check=False).returncode:
+            assert not running.done(), running.result()
+            time.sleep(0.05)
+        narrow({claude.id: entries})
+        sh(f'touch {BASE}/go')
+        result = running.result()
+    assert result.stdout.splitlines() == ['before hidden', f'descriptor {after}', f'path {after}'], result.stderr
+
+
+def test_each_agent_has_its_own_policy(narrow):
+    """Narrowing Claude Code narrows nobody else; and it may start agy, which then reads for it."""
+    claude, _, agy, _ = AGENTS
+    read = f'cat {BASE}/group/proj/secret/key'
+    plant()
+    narrow({claude.id: SECRET})
+    assert claude.run(read).returncode != 0
+    assert agy.run(read).stdout == 'hidden\n'
+    assert claude.run(f'agy {read} 2>&1 | cat').stdout == 'hidden\n'
+    narrow({claude.id: SECRET, agy.id: SECRET})
+    assert agy.run(read).returncode != 0
+    assert 'hidden' not in claude.run(f'agy {read} 2>&1 | cat').stdout
