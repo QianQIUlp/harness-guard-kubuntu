@@ -135,6 +135,9 @@ class SetupMachine:
 
         self.setup = setup = machine.load('harness-guard-setup')
         setup.VAR, setup.RECEIPTS, setup.RELEASED = self.receipts.parent, self.receipts, self.released
+        setup.TUNABLES = self.root / 'var/tunables'  # in var, which snapshot() leaves out
+        self.apply = machine.load('harness-guard-apply')
+        self.apply.RECEIPTS = self.receipts
         for name in ('DESKTOP', 'APP', 'APP_ENTRY', 'VSOCK', 'VSOCK_MODULE', 'VSOCK_RULE'):
             setattr(setup, name, str(self.root) + getattr(setup, name))
         setup.os = RootOs(self)
@@ -272,6 +275,7 @@ class SetupMachine:
                 (state.modules.remove if '-r' in args else state.modules.append)(path)
         elif name == 'harness-guard-apply':
             self.reloads.append(sorted(p.stem for p in self.receipts.glob('*.json')))
+            self.setup.TUNABLES.write_text(self.apply.tunables_text())
         else:
             raise AssertionError(f'unexpected command: {name} {args}')
         return None

@@ -177,7 +177,7 @@ def test_a_machine_without_the_module_can_guard_claude_desktop(machine):
     before = machine.snapshot()
     expected = ("  warn  claude-desktop: Cowork's VM will not start: /usr/sbin/modprobe vhost_vsock: modprobe: FATAL: "
                 'Module vhost_vsock not found in directory /lib/modules/7.0.0; '
-                f'/usr/bin/setfacl -m u:1000:rw {device}: setfacl: {device}: No such file or directory '
+                f'/usr/bin/setfacl -m u:{os.getuid()}:rw {device}: setfacl: {device}: No such file or directory '
                 '(to try again: sudo harness-guard-setup guard claude-desktop)')
     for command in ('guard', '--detected'), ('guard', 'claude-desktop'), ('status',):
         status, output = machine.cli(*command)  # exit status 0: every guard holds

@@ -14,7 +14,6 @@ RELEASED = '@{HG_ATTACH_CLAUDE_CODE}=/usr/libexec/harness-guard/released/claude-
 def machine(machine):
     machine = SetupMachine(machine)
     assert machine.cli('guard', '--detected')[0] == 0
-    machine.setup.TUNABLES = machine.root / 'tunables'
     return machine
 
 
@@ -58,9 +57,10 @@ def test_only_the_gap_that_this_change_concerns(machine):
 @pytest.mark.parametrize('variables, expected', [(ATTACHED, 0), (RELEASED, 1)])
 def test_a_released_claude_code_that_stays_confined_by_path_is_no_gap(machine, variables, expected):
     """While Desktop is guarded, claude-code-guard stays attached to the vendor's binary."""
-    machine.setup.TUNABLES.write_text(variables)
     status, output = machine.cli('release', 'claude-code')
-    assert status == 0 and len(warnings(output)) == expected
+    assert status == 0 and not warnings(output)  # harness-guard-apply keeps it attached
+    machine.setup.TUNABLES.write_text(variables)
+    assert len(warnings(machine.cli('status')[1])) == expected
 
 
 def test_a_half_guarded_agent_is_not_counted_as_guarded(machine):
