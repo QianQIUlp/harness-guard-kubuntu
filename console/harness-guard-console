@@ -286,13 +286,16 @@ class Guard(QObject):
         before = {a['id']: a['guarded'] and a['enforcing'] for a in self._agents}
         # Released by you (no receipt, remembered): unguarded on purpose, not an alarm.
         released = {a['agent'] for a in self._setup['agents'] if a.get('released') and not a.get('guarded')}
+        # Guarding or releasing stopped halfway: never held, whatever is already in place.
+        incomplete = {a['agent'] for a in self._setup['agents'] if a.get('incomplete')}
         # Only agents installed here are held or shown; until the setup helper has said
         # what is installed, every configured agent is listed.
         self._agents = [{
             'id': agent, 'name': spec.get('name', agent), 'profile': spec['profile'],
             'entry': spec.get('entry', ''), 'terminal': spec.get('terminal', False) is True,
-            'guarded': forwarder_ok(agent, expand(spec.get('entry', ''))),
-            'enforcing': enforcing(spec['profile']), 'released': agent in released,
+            'guarded': agent not in incomplete and forwarder_ok(agent, expand(spec.get('entry', ''))),
+            'incomplete': agent in incomplete,
+            'enforcing': enforcing(spec['profile']), 'released': agent in released and agent not in incomplete,
         } for agent, spec in self._specs.items()
             if self._present is None or agent in self._present]
         for a in self._agents:

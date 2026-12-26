@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Guard or release an agent on this machine, with a receipt that undoes it exactly.
 
-  harness-guard-setup status [--json]        what is installed and guarded (any user)
+  harness-guard-setup status [--json]        what is installed and guarded (no root)
   harness-guard-setup guard AGENT|--detected as root: put AGENT behind its guard
   harness-guard-setup release AGENT|--all    as root: put back what the receipt recorded
 
@@ -11,13 +11,23 @@ runs `guard --detected` and its prerm `release --all`.
 
 Before changing anything, guard records the original of everything it will touch
 (file bytes, owner, mode, times, immutable flag, symlink target, diversion, unit,
-device ACL) in /var/lib/harness-guard/receipts/AGENT.json. Guarding again with a
-receipt reapplies the changes (for example newer forwarder text after an upgrade)
-and keeps the original. release undoes the items in reverse order and deletes the
+device ACL) in /var/lib/harness-guard/receipts/AGENT.json. The receipt says
+"complete": false until every item is in place and the profiles are reloaded, and
+again from the first step of a release: only a complete receipt counts as guarded.
+When a step fails, everything is undone and the receipt goes. If that fails too, or
+the program was killed, the incomplete receipt stays: status reports it, and guard or
+release picks up from there. Receipts written by 0.7 lack the field and are complete.
+
+Guarding again with a receipt reapplies the changes (for example newer forwarder text
+after an upgrade) and keeps the originals. When that fails nothing is undone, because
+that would open a guard that held a moment ago: the receipt stays, incomplete, with
+the first originals. release undoes the items in reverse order and deletes the
 receipt; an item someone else changed since is left as it is and reported. Releasing
 an agent by name remembers that choice, so `guard --detected` leaves it released.
 """
 import base64
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -38,6 +48,7 @@ LAUNCHER = '/usr/libexec/harness-guard/launcher'
 APPLY = '/usr/sbin/harness-guard-apply'
 UNIT = 'harness-guard-handoff.socket'
 MAX_INLINE = 1 << 20  # originals larger than this are moved aside, never copied
+TEMP = '.harness-guard-setup.'  # new files start with this name, next to their place
 
 OWNER = tomllib.loads((ETC / 'owner.toml').read_text())
 USER, UID, HOME = OWNER['user'], int(OWNER['uid']), OWNER['home']
@@ -129,31 +140,45 @@ def describe(path, inline=True):
     return meta
 
 
+def holds(path, original):
+    """PATH is what describe() recorded: never changed, or put back already."""
+    now, what = describe(path, inline=False), ('kind', 'uid', 'gid', 'mode', 'target', 'sha256')
+    return all(now.get(k) == original.get(k) for k in what)
+
+
+def thaw(path):
+    """Clear the immutable flag, without which nothing can replace or remove PATH."""
+    if os.path.isfile(path) and not os.path.islink(path) and immutable(path):
+        set_immutable(path, False)
+
+
 def remove(path):
     """Remove a file or symlink, clearing the immutable flag first."""
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    if stat.S_ISREG(st.st_mode) and immutable(path):
-        set_immutable(path, False)
-    os.unlink(path)
+    if os.path.lexists(path):
+        thaw(path)
+        os.unlink(path)
 
 
-def write(path, data, mode, uid=0, gid=0, frozen=False):
+def sweep(path):
+    """Remove what a program killed while writing PATH left next to it."""
+    for stray in Path(path).parent.glob(TEMP + '*'):
+        os.unlink(stray)
+
+
+def write(path, data, mode, uid=0, gid=0, frozen=False, mtime_ns=None):
     """Replace PATH with a new file, atomically, owned and moded as given. A file that is
     already exactly that is left alone."""
+    sweep(path)
     try:
         st = os.lstat(path)
         if (stat.S_ISREG(st.st_mode) and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, mode)
-                and file_sha(path) == sha(data)):
-            if frozen and not immutable(path):
-                set_immutable(path, True)
+                and mtime_ns in (None, st.st_mtime_ns) and file_sha(path) == sha(data)):
+            if frozen != immutable(path):
+                set_immutable(path, frozen)
             return
     except FileNotFoundError:
         pass
-    directory = os.path.dirname(path)
-    fd, temp = tempfile.mkstemp(dir=directory, prefix='.harness-guard-setup.')
+    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=TEMP)
     try:
         # Owner and mode through the descriptor: a guard that swaps the folder for a link
         # after mkstemp can't make root chown or chmod a file of its choosing.
@@ -163,8 +188,9 @@ def write(path, data, mode, uid=0, gid=0, frozen=False):
             os.fchown(f.fileno(), uid, gid)
             os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
-        if not os.path.islink(path) and os.path.isfile(path) and immutable(path):
-            set_immutable(path, False)
+        if mtime_ns is not None:
+            os.utime(temp, ns=(mtime_ns, mtime_ns), follow_symlinks=False)
+        thaw(path)
         os.replace(temp, path)
     except BaseException:
         os.unlink(temp)
@@ -174,31 +200,32 @@ def write(path, data, mode, uid=0, gid=0, frozen=False):
 
 
 def recreate(path, original):
-    """Put back what describe() recorded."""
-    remove(path)
+    """Put back what describe() recorded: in one step, so it is there or it is not."""
     kind = original['kind']
     if kind == 'absent':
-        return
-    if kind == 'symlink':
-        os.symlink(original['target'], path)
-        os.chown(path, original['uid'], original['gid'], follow_symlinks=False)
+        remove(path)
     elif kind == 'file':
-        write(path, base64.b64decode(original['data']), original['mode'],
-              original['uid'], original['gid'])
-    else:
+        write(path, base64.b64decode(original['data']), original['mode'], original['uid'], original['gid'],
+              original.get('immutable', False), original['mtime_ns'])
+    elif kind == 'symlink' and not holds(path, original):
+        temp = os.path.join(os.path.dirname(path), TEMP + os.urandom(4).hex())
+        os.symlink(original['target'], temp)
+        os.chown(temp, original['uid'], original['gid'], follow_symlinks=False)
+        os.utime(temp, ns=(original['mtime_ns'], original['mtime_ns']), follow_symlinks=False)
+        thaw(path)
+        os.replace(temp, path)
+    elif kind != 'symlink':
         raise SetupError(f'{path}: cannot recreate a {kind}')
-    os.utime(path, ns=(original['mtime_ns'], original['mtime_ns']), follow_symlinks=False)
-    if original.get('immutable'):
-        set_immutable(path, True)
 
 
-def ours(path, content_sha):
-    """PATH is still the file guard wrote, or gone."""
+def ours(item):
+    """The item's path is still a file that guard wrote, or gone."""
     try:
-        st = os.lstat(path)
+        st = os.lstat(item['path'])
     except FileNotFoundError:
         return True
-    return stat.S_ISREG(st.st_mode) and file_sha(path) == content_sha
+    return stat.S_ISREG(st.st_mode) and file_sha(item['path']) in (
+        item['content_sha256'], *item.get('earlier_sha256', ()))
 
 
 def user_systemctl(*args):
@@ -232,7 +259,9 @@ def module_loaded(name):
 
 
 # Items: each kind records the original (snap), changes the machine (apply) and puts
-# the original back (undo). Every item is plain JSON in the receipt.
+# the original back (undo). Every item is plain JSON in the receipt. A receipt does not
+# say how far guard got, so undo looks at the machine: for an item that was never
+# applied, only half applied, or undone already it does what is left to do, if anything.
 
 def snap(item):
     kind, path = item['kind'], item.get('path')
@@ -242,14 +271,11 @@ def snap(item):
         item['existed'] = os.path.isdir(path)
     elif kind == 'file':
         item['original'] = describe(path)
-        item['content_sha256'] = sha(item.pop('content'))
     elif kind == 'move':
         item['original'] = describe(path, inline=False)
-        item['content_sha256'] = sha(forwarder(item['agent']))
     elif kind == 'divert':
         item['diverted'] = diverted(path, item['to'])
-        item['original'] = describe(path, inline=False)
-        item['content_sha256'] = sha(forwarder(item['agent']))
+        item['original'] = describe(path, inline=item['diverted'])  # else dpkg-divert moves it
     elif kind == 'unit':
         item['enabled'] = run('/usr/bin/systemctl', '--global', 'is-enabled', UNIT,
                               check=False).stdout.strip() == 'enabled'
@@ -257,6 +283,8 @@ def snap(item):
         item['had'] = os.path.exists(path) and f'user:{UID}' in acl_names(path)
     elif kind == 'module':
         item['loaded'] = module_loaded(item['name'])
+    if 'content' in item:
+        item['content_sha256'] = sha(item.pop('content'))
     return item
 
 
@@ -270,21 +298,22 @@ def apply(item, content):
             raise SetupError(f'{path} is a symlink; refusing to work there')
         if not os.path.isdir(path):
             os.mkdir(path, 0o700)
+        if not item['existed'] and os.lstat(path).st_uid != UID:
             os.chown(path, UID, GID)
     elif kind == 'file':
         original = item['original']
         uid, gid = (original['uid'], original['gid']) if item.get('keep_owner') else (0, 0)
         write(path, content, item['mode'], uid, gid, frozen=item.get('frozen', False))
     elif kind == 'move':
-        if not ours(path, item['content_sha256']):  # the vendor binary is still here
+        if not ours(item):  # the vendor binary is still here
             if os.path.lexists(item['to']):
                 raise SetupError(f'{item["to"]} already exists; move it away first')
             os.rename(path, item['to'])
-        write(path, forwarder(item['agent']), 0o755, frozen=True)
+        write(path, content, 0o755, frozen=True)
     elif kind == 'divert':
         if not diverted(path, item['to']):
             run('/usr/bin/dpkg-divert', '--local', '--rename', '--divert', item['to'], '--add', path)
-        write(path, forwarder(item['agent']), 0o755)
+        write(path, content, 0o755)
     elif kind == 'unit':
         run('/usr/bin/systemctl', '--global', 'enable', UNIT)
         user_systemctl('daemon-reload')
@@ -303,39 +332,51 @@ def undo(item):
     for p in (path, item.get('to')):
         if p:
             plain(p)
+    original = item.get('original', {})
+    if original:
+        sweep(path)
     if kind == 'dir':
         if not item['existed'] and os.path.isdir(path) and not os.path.islink(path):
             try:
                 os.rmdir(path)
-            except OSError:
+            except OSError as error:
+                if error.errno != errno.ENOTEMPTY:
+                    raise
                 return f'{path} is not empty; left in place'
     elif kind == 'file':
-        if not ours(path, item['content_sha256']):
-            return f'{path} changed since it was guarded; left as it is'
-        original = item['original']
-        if (original['kind'] == 'symlink' and item.get('fallback')
-                and not os.path.exists(os.path.join(os.path.dirname(path), original['target']))):
-            target = newest_claude()
-            recreate(path, {**original, 'target': target})
-            return f'{path}: {original["target"]} is gone, so it now points at {target}'
+        if not holds(path, original):
+            if not ours(item):
+                return f'{path} changed since it was guarded; left as it is'
+            if (original['kind'] == 'symlink' and item.get('fallback')
+                    and not os.path.exists(os.path.join(os.path.dirname(path), original['target']))):
+                target = newest_claude()
+                recreate(path, {**original, 'target': target})
+                return f'{path}: {original["target"]} is gone, so it now points at {target}'
         recreate(path, original)
     elif kind == 'move':
-        if not ours(path, item['content_sha256']):
-            return f'{path} changed since it was guarded; {item["to"]} left in place'
-        if not os.path.isfile(item['to']):
-            remove(path)
-            return f'{item["to"]} is gone, so {path} was removed and not restored'
+        if not ours(item):
+            return None if holds(path, original) else \
+                f'{path} changed since it was guarded; {item["to"]} left in place'
         remove(path)
+        if original['kind'] == 'absent':
+            return None
+        if not os.path.isfile(item['to']):
+            return f'{item["to"]} is gone, so {path} was removed and not restored'
         os.rename(item['to'], path)
     elif kind == 'divert':
-        if not ours(path, item['content_sha256']):
-            return f'{path} changed since it was guarded; diversion left in place'
+        if not ours(item):
+            return None if holds(path, original) else \
+                f'{path} changed since it was guarded; diversion left in place'
         remove(path)
         if not item['diverted']:
             run('/usr/bin/dpkg-divert', '--local', '--rename', '--remove', path)
+        elif original['kind'] != 'file' or 'data' in original:  # diverted before guard came
+            recreate(path, original)
     elif kind == 'unit':
         if not item['enabled']:
-            user_systemctl('stop', UNIT)
+            user_systemctl('stop', UNIT)  # fails when you are not logged in, and then it isn't running
+            if user_systemctl('is-active', UNIT).stdout.strip() == 'active':
+                raise SetupError(f'{UNIT} does not stop')
             run('/usr/bin/systemctl', '--global', 'disable', UNIT)
             user_systemctl('daemon-reload')
     elif kind == 'acl':
@@ -388,7 +429,7 @@ def plan(agent):
         rule = (f'SUBSYSTEM=="misc", KERNEL=="vhost-vsock", '
                 f'RUN+="/usr/bin/setfacl -m u:{UID}:rw {VSOCK}"\n').encode()
         return [
-            {'kind': 'divert', 'path': DESKTOP, 'to': DESKTOP + '.real', 'agent': agent},
+            {'kind': 'divert', 'path': DESKTOP, 'to': DESKTOP + '.real', 'content': forwarder(agent)},
             # Cowork's VM needs the vhost-vsock device.
             {'kind': 'file', 'path': VSOCK_MODULE, 'mode': 0o644,
              'content': b'vhost_vsock\n'},
@@ -405,7 +446,7 @@ def plan(agent):
             {'kind': 'dir', 'path': f'{HOME}/.local/state'},  # a new home may lack it
             {'kind': 'dir', 'path': AGY_STATE},
             {'kind': 'dir', 'path': AGY_BIN},
-            {'kind': 'move', 'path': AGY_ENTRY, 'to': f'{AGY_BIN}/agy', 'agent': agent},
+            {'kind': 'move', 'path': AGY_ENTRY, 'to': f'{AGY_BIN}/agy', 'content': forwarder(agent)},
             {'kind': 'dir', 'path': CLAUDE_STATE},
             {'kind': 'dir', 'path': CLAUDE_BIN},
             {'kind': 'file', 'path': f'{CLAUDE_BIN}/agy', 'mode': 0o755, 'frozen': True,
@@ -453,7 +494,10 @@ def receipt_path(agent):
 def save(path, value):
     RECEIPTS.mkdir(mode=0o755, parents=True, exist_ok=True)
     temp = path.with_suffix('.new')
-    temp.write_text(json.dumps(value, indent=1) + '\n')
+    with open(temp, 'w') as f:
+        f.write(json.dumps(value, indent=1) + '\n')
+        f.flush()
+        os.fsync(f.fileno())  # a receipt must survive the changes it records
     temp.chmod(0o644)
     temp.replace(path)
 
@@ -475,7 +519,8 @@ def guard(agent, spec):
     planned = plan(agent)
     contents = {key(item): item.get('content') for item in planned}
     path = receipt_path(agent)
-    if path.exists():
+    again = path.exists()
+    if again:
         # Guarded before: keep the recorded originals, refresh what is written now, and
         # record items this version adds. Items it no longer plans stay to be released.
         receipt = json.loads(path.read_text())
@@ -483,8 +528,10 @@ def guard(agent, spec):
         items = [item for item in receipt['items'] if key(item) not in contents]
         for item in planned:
             if old := recorded.get(key(item)):
-                if item.get('content') is not None:
-                    old['content_sha256'] = sha(item['content'])
+                if 'content' in item and (new := sha(item['content'])) != old['content_sha256']:
+                    # Until this has worked, the file may still be the one written earlier.
+                    old.setdefault('earlier_sha256', []).append(old['content_sha256'])
+                    old['content_sha256'] = new
                 items.append(old)
             else:
                 items.append(snap(dict(item)))
@@ -492,13 +539,50 @@ def guard(agent, spec):
     else:
         receipt = {'agent': agent, 'created': int(time.time()), 'package': package_version(),
                    'items': [snap(dict(item)) for item in planned]}
-    receipt['updated'] = int(time.time())
+    receipt.update(complete=False, updated=int(time.time()))
     save(path, receipt)  # before the first change, so release can always undo it
+    try:
+        for item in receipt['items']:
+            if key(item) in contents:
+                apply(item, contents[key(item)])
+        reattach()
+        done = [{k: v for k, v in item.items() if k != 'earlier_sha256'} for item in receipt['items']]
+        save(path, {**receipt, 'items': done, 'complete': True})
+    except BaseException:
+        if again:
+            print(f'{agent}: guarding it again stopped halfway; its receipt keeps the originals')
+        else:
+            notes = undo_all(path, receipt)
+            run(APPLY, check=False)  # if it was the end that failed, the profiles are attached
+            for note in notes:
+                print(f'{agent}: {note}')
+            print(f'{agent}: not guarded; ' + ('not everything could be put back' if path.exists() else
+                                               'everything is as it was' + (', except as noted' if notes else '')))
+        raise
     RELEASED.joinpath(agent).unlink(missing_ok=True)
-    for item in receipt['items']:
-        if key(item) in contents:
-            apply(item, contents[key(item)])
     print(f'Guarded {agent}; receipt in {path}')
+
+
+def undo_all(path, receipt):
+    """Undo the items, last first; notes about them. The receipt goes, or keeps what failed."""
+    save(path, {**receipt, 'complete': False})
+    notes, left = [], []
+    for item in reversed(receipt['items']):
+        if item['kind'] == 'dir' and any(p.startswith(item['path'] + '/') for i in left
+                                         for p in (i.get('path', ''), i.get('to', ''))):
+            left.insert(0, item)  # something in it is still to be undone
+            continue
+        try:
+            if note := undo(item):
+                notes.append(note)
+        except (OSError, SetupError) as error:
+            notes.append(f'FAILED: {error}')
+            left.insert(0, item)
+    if left:
+        save(path, {**receipt, 'items': left, 'complete': False})
+    else:
+        path.unlink()
+    return notes
 
 
 def release(agent, spec, remember):
@@ -508,26 +592,13 @@ def release(agent, spec, remember):
         return []
     if running(spec['profile']):
         raise SetupError(f'quit {spec.get("name", agent)} first')
-    receipt = json.loads(path.read_text())
-    notes, left = [], []
-    for item in reversed(receipt['items']):
-        try:
-            if note := undo(item):
-                notes.append(note)
-        except (OSError, SetupError) as error:
-            notes.append(f'FAILED: {error}')
-            left.insert(0, item)
-    if left:
-        receipt['items'] = left
-        save(path, receipt)
-    else:
-        path.unlink()
+    notes = undo_all(path, json.loads(path.read_text()))
     if remember:
         RELEASED.mkdir(mode=0o755, parents=True, exist_ok=True)
         RELEASED.joinpath(agent).touch()
     for note in notes:
         print(f'{agent}: {note}')
-    print(f'Released {agent}' + (' (some items failed; receipt kept)' if left else ''))
+    print(f'Released {agent}' + (' (some items failed; receipt kept)' if path.exists() else ''))
     return [n for n in notes if n.startswith('FAILED')]
 
 
@@ -537,13 +608,22 @@ def reattach():
     run(APPLY)
 
 
+def replaced(item):
+    """An entry point that is no longer the file guard wrote, e.g. after a vendor's reinstall."""
+    return ('content_sha256' in item and item.get('mode', 0o755) == 0o755
+            and not (os.path.lexists(item['path']) and ours(item)))
+
+
 def status(as_json):
     out = []
     for agent, spec in agents().items():
         path = receipt_path(agent)
         receipt = json.loads(path.read_text()) if path.exists() else None
+        complete = receipt is not None and receipt.get('complete', True)
         out.append({'agent': agent, 'name': spec.get('name', agent), 'present': detected(agent),
-                    'guarded': receipt is not None, 'released': RELEASED.joinpath(agent).exists(),
+                    'guarded': complete, 'incomplete': receipt is not None and not complete,
+                    'released': RELEASED.joinpath(agent).exists(),
+                    'replaced': [i['path'] for i in receipt['items'] if replaced(i)] if complete else [],
                     'created': receipt and receipt['created'], 'package': receipt and receipt.get('package', ''),
                     'items': [summary(i) for i in receipt['items']] if receipt else []})
     if as_json:
@@ -552,7 +632,15 @@ def status(as_json):
     failed = 0
     for a in out:
         when = time.strftime('%Y-%m-%d %H:%M', time.localtime(a['created'])) if a['guarded'] else ''
-        if a['guarded']:
+        if a['incomplete']:
+            print(f'  FAIL  {a["agent"]}: guarding or releasing it stopped halfway, so it is not guarded '
+                  f'(sudo harness-guard-setup guard {a["agent"]}, or release {a["agent"]})')
+            failed = 1
+        elif a['replaced']:
+            print(f'  FAIL  {a["agent"]}: {", ".join(a["replaced"])} no longer runs the launcher '
+                  f'(sudo harness-guard-setup guard {a["agent"]})')
+            failed = 1
+        elif a['guarded']:
             print(f'  ok    {a["agent"]}: guarded since {when} ({len(a["items"])} items in its receipt)')
         elif not a['present']:
             print(f'  ok    {a["agent"]}: not installed')
@@ -592,32 +680,33 @@ def main():
     if os.geteuid() != 0:
         raise SetupError('run as root (the console uses pkexec)')
     os.umask(0o022)
+    VAR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with open(VAR / 'lock', 'w') as lock:  # one change of the machine at a time
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return change(*args)
+
+
+def change(command, target):
     specs = agents()
-    command, target = args
-    if target == ('--detected' if command == 'guard' else '--all'):
-        failed = []
-        for agent, spec in specs.items():
-            try:
-                if command == 'release':
-                    failed += release(agent, spec, remember=False)
-                elif detected(agent) and not RELEASED.joinpath(agent).exists():
-                    guard(agent, spec)
-            except (OSError, SetupError) as error:
-                failed.append(f'{agent}: {error}')
-                print(f'harness-guard-setup: {agent}: {error}', file=sys.stderr)
+    every = target == ('--detected' if command == 'guard' else '--all')
+    if not every and target not in specs:
+        raise SetupError(f'unknown agent {target}')
+    failed = []
+    for agent in specs if every else [target]:
+        try:
+            if command == 'release':
+                failed += release(agent, specs[agent], remember=not every)
+            elif not every or detected(agent) and not RELEASED.joinpath(agent).exists():
+                guard(agent, specs[agent])
+        except (OSError, SetupError) as error:
+            failed.append(error)
+            print(f'harness-guard-setup: {agent}: {error}', file=sys.stderr)
+    if command == 'release':
         try:
             reattach()
         except SetupError as error:
-            failed.append(str(error))
+            failed.append(error)
             print(f'harness-guard-setup: {error}', file=sys.stderr)
-        return 1 if failed else 0
-    if target not in specs:
-        raise SetupError(f'unknown agent {target}')
-    try:
-        failed = guard(target, specs[target]) if command == 'guard' else \
-            release(target, specs[target], remember=True)
-    finally:
-        reattach()  # also after a guard that stopped halfway: its receipt is kept
     return 1 if failed else 0
 
 

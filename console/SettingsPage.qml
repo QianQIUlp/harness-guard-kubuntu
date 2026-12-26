@@ -111,6 +111,8 @@ Item {
                     id: receipt
                     required property var modelData
                     property bool open: false
+                    // Guarding or releasing it stopped halfway: finish either one.
+                    property bool incomplete: receipt.modelData.incomplete === true
                     // Guarded, but its entry point no longer runs the launcher (a vendor reinstall).
                     property bool broken: receipt.modelData.guarded
                         && guard.agents.some(a => a.id === receipt.modelData.agent && !a.guarded)
@@ -130,12 +132,13 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: receipt.broken ? "entry point replaced; guard it again"
+                            text: receipt.incomplete ? "stopped halfway; guard it again or release it"
+                                  : receipt.broken ? "entry point replaced; guard it again"
                                   : receipt.modelData.guarded
                                   ? "guarded since " + Qt.formatDateTime(new Date(receipt.modelData.created * 1000), "d MMM yyyy HH:mm")
                                   : !receipt.modelData.present ? "not installed"
                                   : receipt.modelData.released ? "released by you" : "not guarded"
-                            color: receipt.broken || receipt.modelData.present && !receipt.modelData.guarded && !receipt.modelData.released
+                            color: receipt.broken || receipt.incomplete || receipt.modelData.present && !receipt.modelData.guarded && !receipt.modelData.released
                                    ? Theme.red : Theme.muted
                             font.family: Theme.mono
                             font.pixelSize: 12
@@ -148,20 +151,20 @@ Item {
                             onClicked: receipt.open = !receipt.open
                         }
                         TextAction {
-                            visible: receipt.broken
+                            visible: receipt.broken || receipt.incomplete
                             enabled: guard.setup.busy === "" && !(guard.running[receipt.modelData.agent] > 0)
                             accent: true
                             text: "Guard again"
                             onClicked: guard.setupAgent("guard", receipt.modelData.agent)
                         }
                         TextAction {
-                            visible: receipt.modelData.present || receipt.modelData.guarded
+                            property bool release: receipt.modelData.guarded || receipt.incomplete
+                            visible: receipt.modelData.present || release
                             enabled: guard.setup.busy === "" && !(guard.running[receipt.modelData.agent] > 0)
-                            accent: !receipt.modelData.guarded
+                            accent: !release
                             text: guard.setup.busy === receipt.modelData.agent ? "Waiting for the password…"
-                                  : receipt.modelData.guarded ? "Release" : "Guard"
-                            onClicked: guard.setupAgent(receipt.modelData.guarded ? "release" : "guard",
-                                                        receipt.modelData.agent)
+                                  : release ? "Release" : "Guard"
+                            onClicked: guard.setupAgent(release ? "release" : "guard", receipt.modelData.agent)
                         }
                     }
                     Repeater {

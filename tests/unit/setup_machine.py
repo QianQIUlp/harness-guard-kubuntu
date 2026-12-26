@@ -35,27 +35,27 @@ class RootOs:
 
     def __init__(self, machine):
         self._machine = machine
-        self._state = machine.state
 
     def __getattr__(self, name):
         return getattr(os, name)
 
     def _change(self, *paths):
-        if frozen := [p for p in map(str, paths) if p in self._state.immutable]:
+        if frozen := [p for p in map(str, paths) if p in self._machine.state.immutable]:
             raise PermissionError(1, 'Operation not permitted', frozen[0])
+        self._machine.change()
 
     def geteuid(self):
         return 0
 
     def lstat(self, path):
         st = os.lstat(path)
-        uid, gid = self._state.owners.get(str(path), (st.st_uid, st.st_gid))
+        uid, gid = self._machine.state.owners.get(str(path), (st.st_uid, st.st_gid))
         fields = {k: getattr(st, k) for k in dir(st) if k.startswith('st_')}
         return types.SimpleNamespace(**{**fields, 'st_uid': uid, 'st_gid': gid})
 
     def chown(self, path, uid, gid, follow_symlinks=True):
         self._change(path)
-        self._state.owners[str(path)] = [uid, gid]
+        self._machine.state.owners[str(path)] = [uid, gid]
 
     def fchown(self, fd, uid, gid):
         self.chown(os.readlink(f'/proc/self/fd/{fd}'), uid, gid)
@@ -71,20 +71,22 @@ class RootOs:
     def mkdir(self, path, mode):
         self._change()
         os.mkdir(path, mode)
+        self._machine.state.owners[str(path)] = [0, 0]
 
     def symlink(self, target, path):
         self._change()
         os.symlink(target, path)
+        self._machine.state.owners[str(path)] = [0, 0]
 
     def rmdir(self, path):
         self._change()
         os.rmdir(path)
-        self._state.owners.pop(str(path), None)
+        self._machine.state.owners.pop(str(path), None)
 
     def unlink(self, path):
         self._change(path)
         os.unlink(path)
-        self._state.owners.pop(str(path), None)
+        self._machine.state.owners.pop(str(path), None)
 
     def replace(self, source, target):
         self._change(source, target)
@@ -101,6 +103,8 @@ class SetupMachine:
         self.state = State()
         self.reloads = []  # receipts present at each reload of the profiles
         self.running = []  # profiles of running agents
+        self.changes = 0        # made by the program so far
+        self.interrupt = None   # called with that number before each change; may raise OSError
         self.receipts = self.root / 'var/lib/harness-guard/receipts'
         self.released = self.root / 'var/lib/harness-guard/released'
 
@@ -152,6 +156,11 @@ class SetupMachine:
         if owner := self.state.owners.pop(str(source), None):
             self.state.owners[str(target)] = owner
 
+    def change(self):
+        self.changes += 1
+        if self.interrupt:
+            self.interrupt(self.changes)
+
     def forwarder(self, agent):
         return f'#!/bin/sh\nexec /usr/libexec/harness-guard/launcher {agent} "$@"\n'.encode()
 
@@ -170,7 +179,7 @@ class SetupMachine:
             sys.argv = argv
         return status, output.getvalue()
 
-    def snapshot(self):
+    def snapshot(self, times=True):
         """Everything guarding may touch, to compare before and after."""
         out = {}
         for folder, folders, files in os.walk(self.root):
@@ -179,12 +188,13 @@ class SetupMachine:
             for path in (os.path.join(folder, name) for name in folders + files):
                 st = self.setup.os.lstat(path)
                 about = (oct(st.st_mode), st.st_uid, st.st_gid)
+                time = st.st_mtime_ns if times else None
                 if os.path.islink(path):
-                    out[path] = (*about, os.readlink(path), st.st_mtime_ns)
+                    out[path] = (*about, os.readlink(path), time)
                 elif os.path.isdir(path):
                     out[path] = about
                 else:
-                    out[path] = (*about, hashlib.sha256(Path(path).read_bytes()).hexdigest(), st.st_mtime_ns)
+                    out[path] = (*about, hashlib.sha256(Path(path).read_bytes()).hexdigest(), time)
         return out, {**asdict(self.state), 'owners': None, 'immutable': sorted(self.state.immutable)}
 
     def missing_execs(self):
@@ -207,7 +217,10 @@ class SetupMachine:
 
     def command(self, command, **_):
         """subprocess.run() for the tools the program uses."""
-        output, status = self.tool(os.path.basename(command[0]), list(command[1:])) or ('', 0)
+        try:
+            output, status = self.tool(os.path.basename(command[0]), list(command[1:])) or ('', 0)
+        except OSError as error:
+            return subprocess.CompletedProcess(command, 1, '', str(error))
         return subprocess.CompletedProcess(command, status, output, '')
 
     def tool(self, name, args):
@@ -222,7 +235,10 @@ class SetupMachine:
             return state.diversions.get(path, path), 0
         if name == 'systemctl' and 'is-enabled' in args:
             return ('enabled', 0) if path in state.enabled else ('disabled', 1)
+        if name == 'runuser' and 'is-active' in args:
+            return ('active', 0) if path in state.started else ('inactive', 3)
 
+        self.change()
         if name == 'chattr':
             if (args[0] == '+i') != (path in state.immutable):
                 (state.immutable.append if args[0] == '+i' else state.immutable.remove)(path)

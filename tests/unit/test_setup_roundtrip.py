@@ -32,7 +32,8 @@ def test_guard_puts_every_agent_behind_the_launcher(machine):
         assert entry.read_bytes() == machine.forwarder(agent)
         assert machine.state.owners[str(entry)] == [0, 0]
     # An agent could otherwise replace these: they are in folders its guard can write.
-    assert sorted(machine.state.immutable) == sorted(map(str, (machine.claude, machine.agy, machine.claude_bin / 'agy')))
+    immutable = (machine.claude, machine.agy, machine.claude_bin / 'agy')
+    assert sorted(machine.state.immutable) == sorted(map(str, immutable))
     assert machine.agy_real.read_bytes() == AGY
     assert machine.desktop.with_name('claude-desktop.real').read_bytes() == b'ELF desktop'
     assert f'Exec={machine.app_entry} %U\n' in machine.menu.read_text()
@@ -177,5 +178,7 @@ def test_a_missing_home_folder_is_created_and_removed_again(machine):
     shutil.rmtree(machine.home / '.local/state')
     before = machine.snapshot()
     ok(machine.cli('guard', 'agy'))
+    for folder in ('', 'agy', 'agy/guard-bin', 'claude', 'claude/guard-bin'):  # agents write these
+        assert machine.state.owners[str((machine.home / '.local/state' / folder))] == [os.getuid(), os.getgid()]
     ok(machine.cli('release', 'agy'))
     assert machine.snapshot() == before
