@@ -52,7 +52,7 @@ class Caller:
         finally:
             self.release(self.out[1], self.err[1])  # only the other side holds them now
 
-    def ask(self, request, *, cwd=None, stdin=None, stderr=None):
+    def ask(self, request, *, cwd=None, stdin=None, stdout=None, stderr=None):
         """REQUEST with the four descriptors that belong to it. CWD is a path or a descriptor."""
         with contextlib.ExitStack() as stack:
             def opened(path, flags=os.O_RDONLY):
@@ -60,7 +60,8 @@ class Caller:
                 stack.callback(os.close, fd)
                 return fd
             self.send(framed(request), [
-                opened('/dev/null') if stdin is None else stdin, self.out[1],
+                opened('/dev/null') if stdin is None else stdin,
+                self.out[1] if stdout is None else stdout,
                 self.err[1] if stderr is None else stderr,
                 cwd if isinstance(cwd, int) else opened(cwd or self.home)])
 
@@ -115,6 +116,14 @@ def call(handoff, machine):
     yield connect
     for caller in callers:
         caller.close()
+
+
+@pytest.fixture
+def terminal():
+    ours, theirs = os.openpty()
+    yield theirs
+    os.close(ours)
+    os.close(theirs)
 
 
 # --- requests that are let through ---
@@ -236,11 +245,12 @@ def test_malformed_request_is_answered_with_126(call, sent):
     assert caller.service.stderr.read().startswith(b'refused: ')
 
 
-def refused(caller, message):
-    """The caller hears why, gets 126, and the script did not run."""
-    assert caller.errors() == f'harness-guard-handoff: {message}\n'
+def refused(caller, message, heard=True):
+    """The caller hears why (if its stderr is there to be HEARD on), gets 126, and the script did not run."""
+    assert caller.errors() == (f'harness-guard-handoff: {message}\n' if heard else '')
     assert caller.status() == REFUSED
     assert caller.service.wait(WAIT) == 0
+    assert caller.service.stderr.read().decode() == f'refused: {message}\n'
     return not (caller.home / 'ran').exists()
 
 
@@ -313,9 +323,8 @@ def test_refuses_a_directory_it_cannot_find_again(call, tmp_path, decoy):
     assert not (tmp_path / 'work (deleted)/ran').exists()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason='the hand-off takes an O_PATH descriptor, which needs no read access to get')
 def test_refuses_a_directory_the_caller_cannot_read(call, tmp_path):
+    """An O_PATH descriptor needs no read access to get, and AppArmor does not mediate it."""
     work = tmp_path / 'work'
     work.mkdir(mode=0o300)
     with pytest.raises(PermissionError):
@@ -325,27 +334,55 @@ def test_refuses_a_directory_the_caller_cannot_read(call, tmp_path):
     caller = call()
     caller.ask(TOUCH, cwd=cwd)
     os.close(cwd)
-    assert caller.status() == REFUSED
+    assert refused(caller, 'a descriptor opened with O_PATH proves no access')
+    assert not (work / 'ran').exists()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason='ValueError from Popen is not caught: a traceback, and no answer')
-@pytest.mark.parametrize('argument', ['touch ran\0', 'touch ran\ud800'], ids=['NUL', 'surrogate'])
-def test_answers_arguments_that_no_program_can_get(call, argument):
+@pytest.mark.parametrize('stream', ['stdin', 'stdout', 'stderr'])
+def test_refuses_a_terminal(call, terminal, stream):
+    """The launcher never passes one, but a caller can talk to the socket without it."""
     caller = call()
-    caller.run(argument)
-    assert caller.status() in (REFUSED, 127)
+    caller.ask(TOUCH, **{stream: terminal})
+    assert refused(caller, 'a terminal is never passed to an agent', heard=stream != 'stderr')
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason='writing the reason fails first, and the answer is never sent')
-def test_answers_a_caller_that_closed_its_stderr(call):
+def test_refuses_a_terminal_behind_o_path(call, terminal):
+    """isatty() says no to it, but the agent could open /proc/self/fd/0 again."""
+    stdin = os.open(os.ttyname(terminal), os.O_PATH)
+    assert not os.isatty(stdin)
+    caller = call()
+    caller.ask(TOUCH, stdin=stdin)
+    os.close(stdin)
+    assert refused(caller, 'a descriptor opened with O_PATH proves no access')
+
+
+@pytest.mark.parametrize('argument', ['touch ran\0', 'touch ran\ud800'], ids=['NUL', 'surrogate'])
+def test_refuses_arguments_that_no_program_can_get(call, argument):
+    caller = call()
+    caller.ask({**TOUCH, 'args': [argument]})
+    assert refused(caller, 'malformed request')
+
+
+@pytest.mark.parametrize('label, status', [('unconfined', REFUSED), (CLAUDE, 127)], ids=['refused', 'not started'])
+def test_answers_a_caller_that_closed_its_stderr(call, machine, label, status):
+    (machine.root / 'launcher').unlink()
     reader, stderr = os.pipe()
     os.close(reader)
-    caller = call('unconfined')
+    caller = call(label)
     caller.ask(TOUCH, stderr=stderr)
     os.close(stderr)
-    assert caller.status() == REFUSED
+    assert caller.status() == status
+
+
+def test_answers_for_a_directory_whose_name_is_not_text(call, tmp_path):
+    work = os.fsencode(tmp_path) + b'/\xff'
+    os.mkdir(work)
+    cwd = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
+    os.rmdir(work)
+    caller = call()
+    caller.ask(TOUCH, cwd=cwd)
+    os.close(cwd)
+    assert refused(caller, f'working directory {tmp_path}/\\udcff (deleted) is not available here')
 
 
 # --- the launcher's end ---
@@ -437,14 +474,6 @@ def test_launcher_reports_that_nobody_listens(delegation):
     launcher = delegation.start('exit 0')
     _, err = launcher.communicate(timeout=WAIT)
     assert launcher.returncode == 1 and b'is harness-guard-handoff.socket running?' in err
-
-
-@pytest.fixture
-def terminal():
-    ours, theirs = os.openpty()
-    yield theirs
-    os.close(ours)
-    os.close(theirs)
 
 
 @pytest.mark.parametrize('stream', ['stdout', 'stderr'])
