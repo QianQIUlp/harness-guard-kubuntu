@@ -46,17 +46,27 @@ ACCESS = {'r': 'r', 'rx': 'rmix', 'rw': 'rwk', 'rwx': 'rwkmix'}
 DENIABLE = 'rwklmx'  # what a deny rule can take away; it takes x without the i
 # Only these hold the owner's files; write grants elsewhere are refused.
 OWNED = (f'{HOME}/', f'/run/media/{USER}/', f'/media/{USER}/')
-# Unguarded programs run or read config from these, so no agent may write them.
-# Keys, wallets and browser profiles are also denied in abstractions/harness-guard.
+# Unguarded programs run these or read their settings from them, and settings can name commands
+# to run, so no agent may write them. This is what a default Kubuntu 26.04 uses, plus the
+# toolchains the guards know. Keys, wallets and browser profiles are also denied in
+# abstractions/harness-guard.
 PROTECTED = tuple(f'{HOME}/{p}' for p in (
-    '.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.bash_aliases',
-    '.pam_environment', '.xprofile', '.xsessionrc', '.gitconfig', '.git-credentials',
-    '.ssh/', '.gnupg/', '.mozilla/', '.local/bin/', '.local/share/applications/',
-    '.local/share/kservices6/', '.local/share/dbus-1/', '.local/share/systemd/',
-    '.config/autostart/', '.config/systemd/', '.config/environment.d/', '.config/git/',
-    '.config/gh/', '.config/plasma-workspace/', '.config/kdedefaults/', '.config/fish/',
-    '.config/google-chrome/', '.config/chromium/', '.config/BraveSoftware/',
-    '.config/microsoft-edge/', '.nvm/', '.cargo/', '.rustup/', '.npmrc', '.config/pnpm/',
+    # Where programs keep what is theirs: settings, autostart, systemd units and shortcuts;
+    # commands, menu entries, Plasma and KWin scripts, bash completions, the .pth files that every
+    # python3 runs; and caches that are run from, such as Plasma's menu and compiled QML.
+    '.config/', '.local/', '.cache/',
+    # ~/.profile puts ~/bin in PATH; the others are toolchains.
+    'bin/', '.nvm/', '.cargo/', '.rustup/', '.npmrc',
+    # Read by shells, and in them by bash-completion and readline.
+    '.profile', '.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.bash_aliases', '.bash_completion',
+    '.inputrc', '.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout',
+    # Read when the graphical session starts.
+    '.pam_environment', '.xprofile', '.xsessionrc', '.xsession', '.Xsession', '.xinputrc',
+    # Can name commands to run, or are run: git, less, the choice of editor, vim, nano, wget and curl.
+    '.gitconfig', '.git-credentials', '.lessfilter', '.selected_editor', '.vimrc', '.vim/', '.nanorc', '.wgetrc',
+    '.curlrc',
+    # Keys and browser profiles; Kubuntu's Firefox is a snap.
+    '.ssh/', '.gnupg/', '.mozilla/', 'snap/',
     '.agents/',  # skills shared with other agents, which may run unguarded
 ))
 

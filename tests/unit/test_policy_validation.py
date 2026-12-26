@@ -41,6 +41,21 @@ def test_what_contains_or_is_in_a_protected_place(apply, problems, machine):
         '~/a', '~/a/', '~/a/b', '~/a/b/c']
 
 
+@pytest.mark.parametrize('path', [
+    '~/bin/', '~/.local/lib/python3.14/site-packages/x.pth',  # in PATH through ~/.profile; run by every python3
+    '~/.config/kwinrc', '~/.config/user-dirs.dirs', '~/.config/fish/', '~/.config/new-program/',
+    '~/.local/share/bash-completion/completions/git', '~/.local/share/plasma/plasmoids/', '~/.local/share/kwin/',
+    '~/.cache/ksycoca6_x', '~/.cache/plasmashell/qmlcache/',
+    '~/.bash_completion', '~/.inputrc', '~/.zshenv', '~/.zprofile', '~/.zshrc', '~/.zlogin', '~/.zlogout',
+    '~/.xsession', '~/.Xsession', '~/.xinputrc',
+    '~/.lessfilter', '~/.selected_editor', '~/.vimrc', '~/.vim/plugin/', '~/.nanorc', '~/.wgetrc', '~/.curlrc',
+    '~/snap/firefox/',
+])
+def test_places_a_default_desktop_runs_or_reads(problems, path):
+    assert 'write access would include' in problems(path)[0]
+    assert not problems(path, 'r')
+
+
 def test_only_whole_names_count(problems):
     for path in ('~/src/.config/', '~/src/bin/', '~/.config-of-mine/', '~/.bashrc.d/', '~/binaries/', '~/Documents/'):
         assert not problems(path), path

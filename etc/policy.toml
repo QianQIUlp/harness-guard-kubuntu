@@ -19,7 +19,7 @@
 # Agents' own state (~/.claude and so on) is granted by their profiles; of the entries here,
 # only "none" takes away from that. Keys, wallets and browser profiles stay denied whatever you
 # grant here. Write access to places that unguarded programs run or read config from
-# (shell startup files, ~/.local/bin, autostart, ~/.gitconfig, ...) is refused.
+# (shell startup files, ~/bin, ~/.config, ~/.local, ~/.cache, ~/.gitconfig, ...) is refused.
 #
 # github_token: pass the gh keyring token as GH_TOKEN (git push/pull and gh over HTTPS).
 
