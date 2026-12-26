@@ -13,6 +13,7 @@ Installed as /usr/sbin/harness-guard-apply. Each agent's rules go to
 profile switches running processes to the new rules, so no restart is needed.
 """
 import difflib
+import fcntl
 import hashlib
 import os
 import re
@@ -128,15 +129,46 @@ def parents(path):
     return [f for f in folders if len(f) > len(root)]
 
 
+def respelled(path):
+    """True if PATH also answers to other upper and lower case letters (FAT, exFAT, casefolded ext4)."""
+    for name in (p.rstrip('/') for p in (path, *parents(path))):
+        other = os.path.join(os.path.dirname(name), os.path.basename(name).swapcase())
+        try:
+            if other != name and os.path.samestat(os.lstat(name), os.lstat(other)):
+                return True
+        except OSError:
+            pass  # not there, or a disk that is not plugged in: nothing to compare
+    return False
+
+
+def subvolume(path):
+    """The Btrfs subvolume PATH is in (its folder), or None."""
+    for folder in (path, *parents(path)):
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fcntl.ioctl(fd, 0x80089419, bytes(8))  # BTRFS_IOC_SUBVOL_GETFLAGS: only subvolumes answer
+            return folder
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return None
+
+
 def narrowing(entries):
     """Deny rules and errors for one agent's {path: access}: the longest matching path decides.
 
     AppArmor adds up all allow rules that match, so what an entry withholds has to be
     denied. Deny beats every allow, also the hand-written ones, so nothing below such an
-    entry can be widened again. And a rename is checked against the path of the folder that
-    moves, not of what is in it: every folder above the entry must be unwritable too, or
-    renaming one gives the denied files a name that no rule denies. That takes only the
-    folder itself; files can still be created in it. See docs/decisions/0001-narrowing-access.md.
+    entry can be widened again. AppArmor goes by names, so the entry holds only while the
+    agent can't reach the files by another name. A rename is checked against the path of the
+    folder that moves, not of what is in it: every folder above the entry must be unwritable
+    too (only the folder itself; files can still be created in it). Names that the disk
+    itself adds can't be denied, so there the entry is refused.
+    See docs/decisions/0001-narrowing-access.md.
     """
     granted = {path: set(ACCESS.get(access, '')) for path, access in entries.items()}
     withheld, denied, errors = {}, {}, []
@@ -149,6 +181,13 @@ def narrowing(entries):
                           else set().union(*(granted[p] for p in around)) - granted[path])
         if not withheld[path]:
             continue
+        if around and respelled(path):
+            errors.append(f'{path}: this disk ignores upper and lower case, so the agent could undo {entries[path]} by '
+                          'spelling the path differently; move it out of the folders you grant')
+        if around and 'r' in withheld[path] and (volume := subvolume(path)) not in (None, path) and any(
+                covers(p, volume) for p in around):
+            errors.append(f'{path}: the agent could take a snapshot of the Btrfs subvolume {volume} and read it '
+                          'there; make it a subvolume of its own, which snapshots leave out')
         rules = {path + '**': withheld[path], path: withheld[path] | {'w'}} if path.endswith('/') else {
             path: withheld[path], path + '/{,**}': withheld[path]}  # it may become a folder later
         for target, perms in [*rules.items(), *((folder, {'w'}) for folder in parents(path))]:

@@ -235,3 +235,27 @@ def test_agents_do_not_narrow_each_other(apply):
     policy = {'agents': {'x': {'paths': [wide, {'path': '~/src/a/', 'access': 'none'}]}, 'y': {'paths': [wide]}}}
     rules = apply.compile_policy(policy, {'x': {}, 'y': {}})
     assert denials(rules['x'].splitlines()) and not denials(rules['y'].splitlines())
+
+
+@pytest.mark.parametrize('listed', ['~/src/Key', '~/src/Key.d/'])
+def test_a_name_that_ignores_case_is_refused(apply, compiled, machine, monkeypatch, listed):
+    """A disk that ignores case, played by os.lstat; tests/kernel has a real one."""
+    src = machine.home / 'src'
+    (src / 'Key.d').mkdir(parents=True)
+    (src / 'Key').touch()
+    entries = [('~/src/', 'rwx'), (listed, 'r')]
+    assert compiled(entries)
+    real = apply.os.lstat
+    monkeypatch.setattr(apply.os, 'lstat', lambda p: real(str(p).replace('kEY.D', 'Key.d').replace('kEY', 'Key')))
+    with pytest.raises(apply.PolicyError, match='ignores upper and lower case'):
+        compiled(entries)
+    assert compiled([(listed, 'none')]) and compiled(entries[:1])  # nothing grants it, or nothing narrows
+
+
+def test_another_file_or_a_symlink_in_other_case_is_fine(compiled, machine):
+    src = machine.home / 'src'
+    src.mkdir()
+    for name in ('Key', 'Env', 'eNV'):
+        (src / name).touch()
+    (src / 'kEY').symlink_to('Key')
+    assert compiled([('~/src/', 'rwx'), ('~/src/Key', 'none'), ('~/src/Env', 'none')])

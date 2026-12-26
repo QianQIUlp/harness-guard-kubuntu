@@ -4,13 +4,15 @@ Every attack runs twice inside the same guard on the same files: first under the
 shipped, where ~/src/ is rwx and the attack must work, then under one that narrows part of
 it, where the kernel must refuse. So a refusal can only come from the narrower entry.
 """
+import getpass
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from conftest import AGENTS, HOME, REFUSED, python, refused, sh
+from conftest import AGENTS, HOME, REFUSED, UID, python, refused, sh
 
+USER = getpass.getuser()
 BASE = f'{HOME}/src/narrow'
 STATE = f'{HOME}/.claude/narrow'  # granted by the hand-written rules, by no policy entry
 SECRET = [('group/proj/secret/', 'none')]
@@ -292,3 +294,50 @@ def test_each_agent_has_its_own_policy(narrow):
     narrow({claude.id: SECRET, agy.id: SECRET})
     assert agy.run(read).returncode != 0
     assert 'hidden' not in claude.run(f'agy {read} 2>&1 | cat').stdout
+
+
+@pytest.fixture
+def disk():
+    """disk(kind, mount options): a small disk of the owner's in /run/media/USER/."""
+    mounted = []
+
+    def add(kind, options=''):
+        folder = f'/run/media/{USER}/{kind}'
+        mounted.append((kind, folder))
+        sh(f'sudo mkdir -p {folder} && truncate -s 200M /tmp/{kind}.img && mkfs.{kind} /tmp/{kind}.img >/dev/null &&'
+           f'sudo mount -o loop{options} /tmp/{kind}.img {folder} && sudo chown {USER} /run/media/{USER}')
+        return folder
+    yield add
+    for kind, folder in mounted:
+        sh(f'sudo umount {folder}; sudo rmdir {folder}; rm -f /tmp/{kind}.img', check=False)
+
+
+def test_a_disk_that_ignores_case(claude, disk, policy):
+    """AppArmor compares the path as it was spelled, so no rule can hold there: refused, not ignored."""
+    fat = disk('vfat', f',uid={UID}')
+    sh(f'mkdir {fat}/Open {fat}/Secret && echo open > {fat}/Open/key && echo hidden > {fat}/Secret/key')
+    assert policy(policy_text({claude.id: [(f'{fat}/Open/', 'r')]})).returncode == 0
+    assert claude.run(f'cat {fat}/Open/key').stdout == 'open\n'
+    refused(claude, f'cat {fat}/OPEN/key')  # the same file, but not the name in the rule
+    result = policy(policy_text({claude.id: [(f'{fat}/', 'rwx'), (f'{fat}/Secret/', 'none')]}))
+    assert result.returncode != 0
+    assert f'{fat}/Secret/: this disk ignores upper and lower case' in result.stderr
+
+
+def test_a_btrfs_subvolume(claude, disk, policy):
+    """A snapshot copies a folder under a new name without asking AppArmor about anything in it."""
+    top = disk('btrfs')
+    sh(f'sudo chown {USER} {top} && btrfs subvolume create {top}/vol && btrfs subvolume create {top}/vol/own &&'
+       f'mkdir {top}/vol/plain && echo hidden | tee {top}/vol/own/key {top}/vol/plain/key')
+    read = 'btrfs subvolume snapshot {top}/vol {top}/{to} >&2 && cat {top}/{to}/{what}/key'
+    wide = (f'{top}/', 'rwx')
+    assert policy(policy_text({claude.id: [wide]})).returncode == 0
+    assert claude.run(read.format(top=top, to='x', what='plain')).stdout == 'hidden\n'
+    result = policy(policy_text({claude.id: [wide, (f'{top}/vol/plain/', 'none')]}))
+    assert result.returncode != 0
+    assert f'{top}/vol/plain/: the agent could take a snapshot of the Btrfs subvolume {top}/vol/' in result.stderr
+    result = policy(policy_text({claude.id: [wide, (f'{top}/vol/own/', 'none')]}))
+    assert result.returncode == 0, result.stderr
+    result = claude.run(read.format(top=top, to='y', what='own'))
+    assert 'No such file' in result.stderr and not result.stdout, result.stderr
+    refused(claude, f'cat {top}/vol/own/key')
