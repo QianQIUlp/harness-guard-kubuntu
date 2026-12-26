@@ -80,7 +80,7 @@ def github_token(env):
     try:
         return subprocess.run(['/usr/bin/gh', 'auth', 'token', '--hostname', 'github.com'],
                               env={**env, 'GH_CONFIG_DIR': f'{HOME}/.config/gh'},
-                              capture_output=True, text=True, timeout=5).stdout.strip()
+                              capture_output=True, text=True, timeout=5, check=False).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ''
 
@@ -112,7 +112,7 @@ def environment(spec, policy):
         'GIT_TERMINAL_PROMPT': '0',
     })
     env.update({k: expand(v) for k, v in spec.get('env', {}).items()})
-    if policy.get('github_token') and (token := github_token(env)):
+    if policy.get('github_token') is True and (token := github_token(env)):  # "false" is not a yes
         env['GH_TOKEN'] = token
     return env
 
@@ -161,8 +161,11 @@ def mount(source, target, fstype=None, flags=0, data=None):
 def namespace(binds=()):
     """Private mount namespace with its own /dev/pts, so the user's other terminals
     (and the keystrokes typed into them) do not exist inside the guard."""
+    # The only group the kernel lets us map (not always the same number as UID); in the new
+    # namespace it reads as nobody until it is mapped.
+    gid = os.getegid()
     os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-    for name, value in (('setgroups', 'deny'), ('uid_map', f'{UID} {UID} 1'), ('gid_map', f'{UID} {UID} 1')):
+    for name, value in (('setgroups', 'deny'), ('uid_map', f'{UID} {UID} 1'), ('gid_map', f'{gid} {gid} 1')):
         Path('/proc/self', name).write_text(value)
     mount(b'devpts', '/dev/pts', b'devpts', MS_NOSUID | MS_NOEXEC, b'newinstance,ptmxmode=0666,mode=0620')
     for source, target in binds:
