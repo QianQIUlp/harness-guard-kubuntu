@@ -197,6 +197,19 @@ def test_the_check_does_not_vouch_for_what_is_not_there():
             away.rename(ssh)
 
 
+@pytest.mark.threat('R8')
+@pytest.mark.threat('R9')
+@pytest.mark.threat('X3')
+@pytest.mark.parametrize('agent', AGENTS, ids=lambda agent: agent.id)
+def test_every_probe_of_the_check_is_refused(agent, secrets):
+    """An `info` line would be a probe that also fails outside the guard, which shows nothing."""
+    found = section(agent.profile, sh(CHECK, check=False).stdout)
+    assert found and not [line for line in found if not line.startswith('  ok    ')], found
+    for what in (f'listing {HOME}/.config/kwalletd', f'listing {HOME}/.local/share/kwalletd', 'the Secret Service',
+                 'connecting to /run/docker.sock'):
+        assert f'  ok    {what} denied' in found
+
+
 def test_the_check_notices_a_guard_that_lets_everything_through(secrets, restored):
     """The same name and mode, but it allows everything: each refusal the check reported
     before must now be reported as allowed. With every decoy there, that is every probe."""
