@@ -296,6 +296,22 @@ def test_each_agent_has_its_own_policy(narrow):
     assert 'hidden' not in claude.run(f'agy {read} 2>&1 | cat').stdout
 
 
+def test_what_none_does_not_cover(claude, narrow):
+    """It hides contents and listings; AppArmor has no say over the rest, and follows names, not files."""
+    plant()
+    key = f'{BASE}/group/proj/secret/key'
+    sh(f'chmod 600 {key} && ln {key} {BASE}/linked-by-the-owner')
+    narrow({claude.id: SECRET})
+    assert claude.run(f'cat {key}').returncode != 0
+    assert claude.run(f'cat {BASE}/linked-by-the-owner').stdout == 'hidden\n'
+    assert claude.run(f'stat -c %s {key}').stdout == '7\n'
+    acl = ('import os, struct; os.setxattr("KEY", "system.posix_acl_access", struct.pack("<I", 2) + b"".join('
+           'struct.pack("<HHI", who, 4, 0xffffffff) for who in (1, 4, 32)))').replace('KEY', key)
+    assert claude.run(python(f'{acl}; os.utime("{key}", (1, 1))')).returncode == 0
+    assert claude.run(f'chmod 600 {key}').returncode != 0
+    assert sh(f'stat -c "%a %Y" {key}').stdout == '444 1\n'
+
+
 @pytest.fixture
 def disk():
     """disk(kind, mount options): a small disk of the owner's in /run/media/USER/."""
@@ -313,12 +329,13 @@ def disk():
 
 
 def test_a_disk_that_ignores_case(claude, disk, policy):
-    """AppArmor compares the path as it was spelled, so no rule can hold there: refused, not ignored."""
+    """AppArmor sees the spelling a folder was first looked up by, which an agent can choose: no rule holds."""
     fat = disk('vfat', f',uid={UID}')
     sh(f'mkdir {fat}/Open {fat}/Secret && echo open > {fat}/Open/key && echo hidden > {fat}/Secret/key')
     assert policy(policy_text({claude.id: [(f'{fat}/Open/', 'r')]})).returncode == 0
     assert claude.run(f'cat {fat}/Open/key').stdout == 'open\n'
-    refused(claude, f'cat {fat}/OPEN/key')  # the same file, but not the name in the rule
+    # The same file by a name that is not in the rule, once the kernel has forgotten the first one.
+    refused(claude, f'cat {fat}/OPEN/key', setup='echo 2 | sudo tee /proc/sys/vm/drop_caches')
     result = policy(policy_text({claude.id: [(f'{fat}/', 'rwx'), (f'{fat}/Secret/', 'none')]}))
     assert result.returncode != 0
     assert f'{fat}/Secret/: this disk ignores upper and lower case' in result.stderr

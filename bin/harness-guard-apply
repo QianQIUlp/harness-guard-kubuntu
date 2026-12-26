@@ -130,7 +130,8 @@ def parents(path):
 
 
 def respelled(path):
-    """True if PATH also answers to other upper and lower case letters (FAT, exFAT, casefolded ext4)."""
+    """True if PATH also answers to other upper and lower case letters (FAT, exFAT, casefolded ext4).
+    AppArmor then sees whichever spelling was looked up first, and that may be the agent's."""
     for name in (p.rstrip('/') for p in (path, *parents(path))):
         other = os.path.join(os.path.dirname(name), os.path.basename(name).swapcase())
         try:
