@@ -1,0 +1,24 @@
+name: CI
+on:
+  push:
+    branches: [main, 'qiu/**']
+  pull_request:
+    branches-ignore: ['qiu/**']  # stacked branches already run on push
+permissions:
+  contents: read
+jobs:
+  kernel:
+    name: Real kernel
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      HARNESS_GUARD_DISPOSABLE: 1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the package next to stand-in agents
+        run: tests/kernel/provision.sh
+      - name: Probe the guards
+        run: python3 -m pytest tests/kernel -p no:cacheprovider
+      - name: Refusals the kernel logged
+        if: always()
+        run: sudo journalctl -k -q --no-pager -g 'apparmor="DENIED".*profile="(claude-|agy-|antigravity-|harness-)' | tail -60

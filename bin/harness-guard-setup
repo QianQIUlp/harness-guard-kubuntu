@@ -398,6 +398,7 @@ def plan(agent):
         # Claude's subagent, agy is reached through Claude Code's private ~/.local/bin
         # and the hand-off socket.
         return [
+            {'kind': 'dir', 'path': f'{HOME}/.local/state'},  # a new home may lack it
             {'kind': 'dir', 'path': AGY_STATE},
             {'kind': 'dir', 'path': AGY_BIN},
             {'kind': 'move', 'path': AGY_ENTRY, 'to': f'{AGY_BIN}/agy', 'agent': agent},

@@ -1,0 +1,13 @@
+# Tool settings only: the project ships as a Debian package (tools/build-deb.sh).
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-include = ["bin/harness-guard", "bin/harness-guard-apply", "bin/harness-guard-handoff",
+                  "bin/harness-guard-setup", "bin/xdg-open", "console/harness-guard-console"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "RUF100", "PLE"]
