@@ -1,252 +1,143 @@
-# harness-guard-kubuntu
+# harness-guard
 
-Kernel-enforced limits for Claude Code (CLI), Claude Desktop, the Antigravity app and
-the Antigravity CLI (`agy`) on one Kubuntu machine (KDE on
-Wayland).
+[![CI](https://github.com/QianQIUlp/harness-guard-kubuntu/actions/workflows/ci.yml/badge.svg)](https://github.com/QianQIUlp/harness-guard-kubuntu/actions/workflows/ci.yml)
 
-The models can't be trusted to restrict themselves, so the limits live outside them, in
-AppArmor. The guard has three goals:
+Kernel-enforced limits for AI coding agents on a Kubuntu desktop: Claude Code, Claude
+Desktop, the Antigravity app and its CLI (`agy`).
 
-- **Keep private data private.** SSH/GPG keys, cloud and browser credentials, the wallet,
-  shell history, and everything in `$HOME` outside the work areas are unreadable.
-- **No escape.** The guard can't be turned off or bypassed from inside it: no sudo/setuid,
-  no Docker socket, no access to policy files, and no files planted where an
-  unguarded program (shell startup, autostart, shared caches, the `claude` entry
-  itself) would later execute them.
-- **Stay useful.** Development tools, GitHub, vendor updates, and the Desktop GUI
-  (tray, window buttons, notifications, Cowork) keep working.
-- **Nothing starts by itself.** Claude never autostarts at login; it can't write
-  `~/.config/autostart` or systemd user units.
+A coding agent runs code as you, and the text it reads can decide which code. Asking the
+agent to behave is not a limit, and the sandboxes built into agents cover only part of
+them: Claude Code's own covers shell commands but not hooks or MCP servers, and its docs say it
+["isn't a security boundary"](https://code.claude.com/docs/en/sandboxing). harness-guard puts
+the whole agent, and everything it starts, inside an AppArmor profile that it can't leave or
+change:
+
+- **It can't read what is private:** SSH keys, cloud and browser credentials, the wallet's
+  files, shell history, and documents outside the work areas you choose.
+- **It can't get out:** no sudo, no Docker or systemd to act for it, no file planted where your
+  shell or your login would run it.
+- **It stays useful:** toolchains, GitHub, the agents' own updates, and the desktop apps' tray,
+  notifications and file dialogs keep working. You can change what an agent may reach while it runs.
 
 ## How it works
 
-```text
-claude / agy / antigravity / menu entries
-  -> root-owned forwarder (~/.local/bin/{claude,agy}, /usr/local/bin/antigravity,
-     /usr/lib/claude-desktop/claude-desktop)
-  -> /usr/libexec/harness-guard/launcher AGENT (Python, runs as the owner; how to run each
-     agent comes from /etc/harness-guard/agents/AGENT.toml)
-       allowlisted environment, fetch GitHub token, close inherited descriptors,
-       switch itself into the AppArmor profile, verify "(enforce)", set no_new_privs,
-       enter a private mount namespace with its own /dev/pts (your other terminals
-       don't exist inside), CLIs: bind a private dir over ~/.local/bin for the updater
-  -> vendor binary; every child inherits the same profile
+```mermaid
+flowchart LR
+  you(["claude"]) --> launch["launcher"] --> agent
+  policy[/"policy.toml"/] --> apply["compiler"] --> kernel{{"AppArmor"}}
+  subgraph guard["claude-code-guard"]
+    agent["agent"] --> kids["shells, hooks,<br/>MCP servers"]
+  end
+  kernel -.->|"checks every file,<br/>socket, D-Bus call"| guard
+  kids -.->|"hand-off"| agy["agy, in its<br/>own guard"]
+  agy ~~~ room[" "]
+  style room fill:none,stroke:none
 ```
 
-The profiles also attach by path (`~/.local/share/claude/versions/*`,
-`claude-desktop.real`, `~/.local/state/agy/guard-bin/agy` and
-`/opt/antigravity/antigravity`), so running a vendor binary directly is still confined.
-A released agent runs as its vendor shipped it: the two attachments to vendor paths
-(`versions/*`, `/opt/antigravity/antigravity`) come from `@{HG_ATTACH_*}` in
-`/etc/apparmor.d/tunables/harness-guard`, which `harness-guard-apply` points at a path
-that never exists once the agent has no receipt. Claude Code's attachment also stays
-while Claude Desktop is guarded, because Desktop's guard can write `versions/`. If the
-profile is missing or only complaining, the launcher refuses to start; it never falls
-back to running unconfined.
+The `claude` command is a root-owned forwarder to the launcher. The launcher clears the
+environment, enters the profile, asks the kernel whether it is enforced, sets `no_new_privs`,
+makes a private namespace, and starts the agent. It fails closed: if the profile is missing or
+not enforcing, the agent does not start.
 
-Everything is one Debian package, `harness-guard_VERSION_all.deb`, built by
-`tools/build-deb.sh`; dpkg owns every installed file.
+A policy change is validated, compiled and loaded as a whole or not at all, and running
+agents get it without a restart. Guarding an agent records the original of everything it
+changes, and removing the package puts that back.
 
-| Path | Installed as |
+```toml
+# /etc/harness-guard/policy.toml
+[agents.claude-code]
+github_token = true
+paths = [
+  { path = "~/src/", access = "rwx" },
+  { path = "~/src/production/", access = "r" },       # look, don't touch
+  { path = "~/src/client/secrets/", access = "none" },  # and it can't be renamed out of the way
+]
+```
+
+## Evidence
+
+A claim about a sandbox is worth as much as the test behind it. CI installs the real package on
+a fresh Ubuntu 26.04 machine, puts stand-ins where the vendors' programs go, and attacks the
+loaded profiles through the agents' real entry points. Each attack is tried outside the guard
+first, where it must succeed, and then inside, where it must be refused. One that fails in both
+places proves nothing, so it fails the build.
+
+| | |
 | --- | --- |
-| `apparmor/abstractions/harness-guard` | `/etc/apparmor.d/abstractions/harness-guard`: rules shared by every agent guard |
-| `apparmor/abstractions/harness-guard-claude` | `/etc/apparmor.d/abstractions/harness-guard-claude`: Claude's own state, shared by both Claude guards |
-| `apparmor/harness-guard-launcher` | `/etc/apparmor.d/harness-guard-launcher`: entry profile so a launch from a terminal switches cleanly |
-| `apparmor/claude-code-guard` | `/etc/apparmor.d/claude-code-guard` |
-| `apparmor/claude-desktop-guard` | `/etc/apparmor.d/claude-desktop-guard`: Desktop GUI, tray, portals, KWallet, Cowork |
-| `apparmor/abstractions/harness-guard-electron` | `/etc/apparmor.d/abstractions/harness-guard-electron`: Chromium sandbox, Wayland, GPU, audio, tray, notifications and portals for the Electron apps |
-| `apparmor/abstractions/harness-guard-antigravity` | `/etc/apparmor.d/abstractions/harness-guard-antigravity`: settings shared by the Antigravity app and agy (`~/.gemini/config`) |
-| `apparmor/agy-guard` | `/etc/apparmor.d/agy-guard` |
-| `apparmor/antigravity-guard` | `/etc/apparmor.d/antigravity-guard`: the Antigravity app, its language server and agents |
-| `agents/*.toml` | `/etc/harness-guard/agents/`: how the launcher runs each agent |
-| `etc/owner.toml` | `/etc/harness-guard/owner.toml`, written once (default in `/usr/share/harness-guard/`): the user, UID and home whose agents are guarded |
-| `etc/policy.toml` | `/etc/harness-guard/policy.toml`, written once (default in `/usr/share/harness-guard/`): your path choices per agent |
-| `bin/harness-guard` | `/usr/libexec/harness-guard/launcher`: the launcher |
-| `bin/harness-guard-handoff`, `etc/systemd/harness-guard-handoff*` | `/usr/libexec/harness-guard/handoff`, started per request by the user socket unit in `/usr/lib/systemd/user`: starts agy in its own guard for Claude |
-| `bin/harness-guard-apply` | `/usr/sbin/harness-guard-apply`: compiles the policy into `/etc/apparmor.d/harness-guard/` and reloads the profiles |
-| `bin/harness-guard-setup` | `/usr/sbin/harness-guard-setup`: guards and releases agents, with a receipt per agent in `/var/lib/harness-guard/receipts/` |
-| `console/` (program, QML, `qmldir`) | `/usr/lib/harness-guard/`, started as `/usr/bin/harness-guard-console` or "Harness Guard" in the menu: the console (below) |
-| `console/org.harness-guard.policy` | `/usr/share/polkit-1/actions/`: lets the console run `harness-guard-apply` and `harness-guard-setup` through `pkexec`, admin password every time |
-| `tools/check.sh` | also `/usr/libexec/harness-guard/check`, which the console runs |
-| `bin/xdg-open`, `bin/bwrap` | `/usr/libexec/harness-guard/bin/` (first in the guarded `PATH`) |
-| `etc/gitconfig` | `/etc/harness-guard/gitconfig` |
-| `etc/gtk.gschema.override` | compiled into `/etc/harness-guard/gtk-schemas/` |
-| `packaging/` | the package's maintainer scripts |
+| [Kernel tests](tests/kernel) (over 300) | every row of the [threat model](docs/threat-model.md) that says "tested", for every agent it applies to; policy changes that reach running agents; what status says when a part of the protection is missing |
+| [Unit tests](tests/unit) (over 500) | the compiler against a second, independent model of how AppArmor reads rules, on hundreds of generated policies; guarding an agent undone after a failure at each step, and a failed release finished by the next one |
+| Package | built twice with the same bytes, then checked with lintian |
 
-**Guarding an agent** is `harness-guard-setup guard AGENT`: it writes the forwarders,
-diverts the packaged Desktop ELF to `claude-desktop.real`, moves the real `agy` to
-`~/.local/state/agy/guard-bin/`, points `/usr/local/bin/antigravity` and the
-Antigravity menu entry at the launcher, enables the agy hand-off socket, and sets up
-Cowork's `vhost_vsock` access. The CLI forwarders `~/.local/bin/{claude,agy}` are
-root-owned and immutable (`chattr +i`) so an agent can't replace them with an
-unconfined program. Before changing anything it records the original of each thing
-it touches (bytes, owner, mode, times, immutable flag, symlink target, diversion,
-unit, device ACL) in `/var/lib/harness-guard/receipts/AGENT.json`.
-`harness-guard-setup release AGENT` puts exactly that back and deletes the receipt; a
-file someone else changed since (a reinstalled menu entry) is left as it is and
-reported, and if Claude Code's original version was removed by an update, `claude`
-points at the version in use instead. Installing the package guards every agent that
-is installed, except ones you released; removing it releases every agent first.
-`harness-guard-setup status` lists the receipts, and so does the console's Settings
-page, with Guard and Release per agent.
+The threat model also lists what is *not* tested, and a unit test keeps it honest: a row can't
+say "tested" without naming a test that exists.
 
-## What Claude can and cannot do
+What this turned up:
 
-| | Access |
-| --- | --- |
-| `~/src/**` | read, write, execute (children stay confined); from the policy |
-| `~/.agents/skills` | read and execute; from the policy |
-| `~/.claude*`, `~/.config/Claude` | read/write (application state) |
-| `/usr/**`, every NVM Node (the default first in `PATH`), `~/.cargo/bin`, `~/.rustup` | read and execute, no writes |
-| Caches and temp | private: `~/.cache/claude-guard`, `/tmp/claude-<uid>` |
-| GitHub | the launcher passes `GH_TOKEN` (from `gh auth token`); `gh` and git HTTPS use it |
-| Network | unrestricted TCP/UDP |
-| Desktop session | Wayland, audio, notifications, tray, URI/file-chooser/settings/shortcut portals |
-| KWallet | open the wallet and `readPassword` only (see limits) |
-| **Denied** | autostart and systemd user units; the rest of `$HOME`, including `~/.ssh`, `~/.gnupg`, cloud/browser/proxy configs, `~/.config/gh`, `~/.gitconfig`, and shell history; writes to shell startup files; sudo/su/pkexec; Docker/containerd sockets; other D-Bus services (systemd, Secret Service, ...) |
+- **sudo started inside every guard.** Ubuntu 26.04 moved it to another path, and the rule for
+  the old one never matched. The second layer, `no_new_privs`, was all that made it harmless.
+- **A folder with access `none` could be renamed, and read under its new name.** AppArmor goes by
+  paths, so the compiler now also protects the folders above it ([decision 3](docs/decisions/0003-narrowing-access.md)).
+- **Status said "guarded" after an installation that stopped halfway.** Guarding is now all or nothing.
+- **The check compared two files on disk and called that "loaded".** It now asks the kernel for
+  the hash of what it enforces ([decision 5](docs/decisions/0005-attestation.md)).
 
-**agy** gets the same base rules and policy paths, plus its own state
-(`~/.gemini/config`, `~/.gemini/antigravity-cli`). It never reaches the keyring: the
-launcher sets `SSH_CONNECTION`, which makes agy keep its login in
-`~/.gemini/antigravity-cli/antigravity-oauth-token` instead of the Secret Service (which
-can't be limited to one entry). Sign in once inside the guard; sign-in may show a link
-to open instead of opening the browser. The other guards can't read that folder.
+What the guard costs, measured by [`bench.py`](tests/kernel/bench.py) with every build. These are
+medians from [one of them](https://github.com/QianQIUlp/harness-guard-kubuntu/actions/runs/51928518869),
+and they vary with the machine that CI gets:
 
-**agy as Claude's subagent.** A guard can never switch into another one (the launcher
-sets `no_new_privs`), so Claude can't start agy in `agy-guard` itself. Instead, `agy`
-inside Claude's guards (the root-owned forwarder, also placed in Claude Code's private
-`~/.local/bin`) runs the launcher, which sees it is inside a guard listed in agy's
-`handoff_from` and passes the arguments, the working directory and its pipes to
-`harness-guard-handoff` over `/run/user/<uid>/harness-guard-handoff.sock`. That service,
-outside the guards, starts `harness-guard agy` exactly as a terminal would, returns the
-exit status, and stops agy if the caller goes away. agy runs with its own guard and
-login; Claude never gets agy's files. Only Claude's guards can reach the socket, the
-service checks the caller's AppArmor label, the working directory must be one the
-caller can read, and a terminal is never passed (agy's output must be a pipe or file).
+| | outside | inside |
+| --- | --- | --- |
+| Start an agent, once | 0.7 ms | 73 ms |
+| Open and close a file | 1.5 µs | 1.8 µs |
+| Start a child process | 0.37 ms | 0.35 ms |
+| A stricter policy reaches a running agent | | 0.3 s |
 
-**The Antigravity app** (Electron in `/opt/antigravity`) runs in its own guard, with its
-language server, agents, terminals and MCP servers. It gets the same base rules and
-policy paths, `~/.config/Antigravity`, `~/.gemini/config` and its own
-`~/.gemini/antigravity` (conversations and login). Its browser agent drives hidden
-tabs inside the app, so Chrome is not involved. Its language server asks the Secret
-Service for its login first; the guard refuses (without logging it, since it happens on
-every start), and it keeps the login in its own file in `~/.gemini/antigravity`
-instead. Sign in once inside the guard; the sign-in page opens in your normal browser.
-The `SSH_CONNECTION` trick used for agy doesn't work here: it switches the app to a
-paste-the-code sign-in that the app never shows. Its cookies use Chromium's built-in
-key (`--password-store=basic`) instead of KWallet. `/opt/antigravity`
-is read-only inside the guard: the app's updater does nothing for this kind of install,
-so install new versions as before, outside the guard, then choose "Guard again" in
-the console's Settings, or run `sudo harness-guard-setup guard antigravity`
-(`check.sh` reports when the command or menu entry no longer uses the launcher). The
-app's "install Antigravity IDE" wizard is blocked, because it would write an unguarded
-IDE into `~/.local/share`. Your own use of the app is limited to the work areas too.
+## Design decisions
 
-Claude Code's own bubblewrap sandbox (`sandbox.enabled`) is not supported inside the
-guard and must stay disabled. AppArmor enforces the boundary instead. `bin/bwrap`
-exists only so that GTK's image loader (Glycin) falls back to unsandboxed decoding,
-which is still confined by the guard. Glycin falls back only on that specific namespace error.
+Each one has a page with the alternatives and what the choice costs.
+
+| Question | Decision | Price |
+| --- | --- | --- |
+| [What confines the agent?](docs/decisions/0001-apparmor.md) | AppArmor around the whole process tree, not a container, bubblewrap or Landlock: it covers D-Bus and sockets, and rules can change while the agent runs | tied to Ubuntu; rules go by path |
+| [How does one guarded agent start another?](docs/decisions/0002-handoff.md) | a service outside the guards that asks the kernel who is calling | one thing outside that an agent can drive |
+| [What does an exception inside a granted folder mean?](docs/decisions/0003-narrowing-access.md) | the longest path decides, and the folders above it can't be renamed | nothing below an exception can be granted again |
+| [May only some agents be guarded?](docs/decisions/0004-partial-guarding.md) | yes, with a warning that names the gap | the gap stays until both are guarded |
+| [How do you know that it is on?](docs/decisions/0005-attestation.md) | compile again and compare hashes with the kernel, no root needed | depends on the parser's output format |
+
+## What it does not do
+
+It does not filter the network, protect against kernel exploits, or make code that an agent
+writes in your work area safe to run outside the guard. The threat model has the full list:
+[accepted limits](docs/threat-model.md#accepted-limits) with their reasons, and
+[open points](docs/threat-model.md#open-points). For a project you don't trust at all, use a
+virtual machine.
 
 ## Use
 
-```bash
-./install.sh               # build the package from this checkout and apt install it
-tools/check.sh             # as the owner, from a normal terminal
-./install.sh uninstall     # apt remove: releases every agent, then removes the package
-./install.sh purge         # also removes /etc/harness-guard and /var/lib/harness-guard
-```
-
-Run `install.sh` as yourself: it builds the package with `fakeroot` and only `apt`
-runs through `sudo`, so nothing in this checkout runs as root directly. A release's
-`.deb` installs the same way (`sudo apt install ./harness-guard_*_all.deb`, or Discover)
-and removes with `sudo apt remove harness-guard`. Quit Claude Code, Claude Desktop,
-Antigravity and agy before installing or removing; the package refuses otherwise.
-Installing over the old `/usr/local` layout of `install.sh` (before 0.7) first undoes
-that layout, so the receipts record the original machine.
-**This repository is inside `~/src`, so Claude can edit it. Read `git diff` before every
-`./install.sh`**: the package built from it runs as root. Editing this repository
-changes nothing until the package is installed. Inside the guard, sudo is denied, so
-Claude can propose changes here but cannot apply them.
-Removing the package keeps `/etc/harness-guard/{owner,policy}.toml` and the agents you
-released by name (in `/var/lib/harness-guard/released/`) until purge; the console's
-history in `~/.local/state/harness-guard-console` is yours and stays.
-
-`claude update`, `claude install <version>` and `agy update` work normally. The updaters
-write into `~/.local/state/{claude,agy}/guard-bin`, which the launcher shows as
-`~/.local/bin`.
-Desktop package updates go to the diverted `.real` file and need no action.
-
-**Console:** `harness-guard-console` (PyQt6 + Qt Quick) opens on an overview where
-each agent's state is a colour: red is open (not guarded or not enforcing), ink is
-running, paper is idle. Each agent has its own page: Start (CLI agents open in Konsole
-in a folder you pick) or Stop, its numbers, its reach (the policy paths, edited in
-place), what it was refused in the last 24 hours, and its log. Activity follows every
-denial live and keeps 30 days of counts; Integrity runs the check and keeps past runs.
-Edits collect into a draft across agents. Applying shows the policy and compiled-rule
-diff first, then `pkexec` asks for your password and `harness-guard-apply --replace`
-installs exactly that text (keeping `policy.toml.bak`), refusing if `policy.toml`
-changed since the console read it. Closing the window leaves it in the tray, where it
-notifies you when a guard opens, a check starts failing, or an agent is refused
-(Settings turns this off, or starts it at login). History and settings are in
-`~/.local/state/harness-guard-console`. Start always runs the launcher, never the
-agent's entry point, so it fails closed; its error output also goes to the journal
-(`journalctl -t harness-guard-AGENT`), and a CLI's window stays open when it fails. The console runs as you, unguarded, offers
-no D-Bus or socket API, and refuses to start unless it is the root-owned installed
-copy. Settings shows the installed package and each agent's receipt, with Guard
-and Release through `pkexec harness-guard-setup`. Activity offers "Allow…" only as a draft entry for review, and never for `~/.*`
-paths, since an agent chooses what it gets denied. Activity needs your user to read
-the kernel journal (as `check.sh` does).
-
-**Choosing paths per agent:** use the console, or edit the policy and apply it. Running agents get the new
-rules within a second, without a restart:
+Kubuntu 26.04 (KDE on Wayland). Quit the agents first.
 
 ```bash
-sudo -e /etc/harness-guard/policy.toml
-sudo harness-guard-apply
+./install.sh             # build the package as you, then sudo apt install it
+tools/check.sh           # check the guards on this machine
+./install.sh uninstall   # release every agent and remove the package
 ```
 
-Each entry is a directory (ending in `/`) or a single file, with access `none`, `r`,
-`rx`, `rw` or `rwx`. `none` wins over any allow, so it carves a folder or file out of a
-wider grant. The compiler refuses globs, symlinks, grants covering your whole home
-folder, and write access to anything unguarded programs run or read config from
-(shell startup files, `~/.local/bin`, autostart, `~/.gitconfig`, `~/.agents`, ...).
-Keys, wallets and browser profiles stay denied whatever the policy says.
-**New Node version:** change the NVM path in the abstraction and `NODE` in
-`bin/harness-guard`.
+A release's `.deb` installs the same way: `sudo apt install ./harness-guard_*_all.deb`.
+Everything else is in the [reference](docs/reference.md): what is installed where, the console,
+the policy format, updates, and how each agent is handled.
 
-## Accepted limits
+## Repository
 
-- **Work areas are writable.** Code that Claude writes in `~/src` runs unconfined when
-  an unguarded program acts on it: git hooks and repo config (`core.fsmonitor`,
-  `core.hooksPath`, filters) on your next `git status`, `package.json` scripts,
-  Makefiles, and editor tasks in VS Code, Kiro or Antigravity. Review changes before
-  running them outside the guard, and keep those editors' workspace trust prompts on.
-- **Network is not filtered.** Anything Claude can read can be sent anywhere. That is
-  why the read boundary matters.
-- **GitHub credentials are deliberately available** to the guarded processes.
-- **KWallet `readPassword`** can't be limited to Claude's own entries, so Desktop can
-  read any password entry once the wallet is open. Wallet writes and other read methods
-  are denied.
-- **Claude can direct agy.** Through the hand-off, Claude chooses agy's prompt and
-  arguments and uses your agy account. agy can only do what `agy-guard` allows, but
-  that includes reading its own login, so a prompt could ask agy to reveal it. A guard
-  other than Claude's (the Antigravity app, agy itself) can't start agy at all.
-- **Antigravity and agy share `~/.gemini/config`** (MCP servers, plugins, skills), so
-  either one can change what the other runs. Both are guarded with the same base rules.
-- **Antigravity's browser port.** The app listens on a random localhost port for its
-  browser agent (Chrome DevTools protocol, no password). Another local program,
-  including another guarded agent that finds the port, could drive the app's pages.
-  AppArmor can't filter by port.
-- **The Antigravity and agy login files** are readable by unguarded programs, as wallet
-  entries are once the wallet is open.
-- **Wayland clipboard:** a focused window can read the clipboard.
-- **Other processes' command lines are visible** (`/proc/*/cmdline`; environments,
-  memory and signals are not). Keep secrets out of command-line arguments. A private
-  PID namespace would hide them but breaks IDE integration, which checks IDE PIDs.
-- **Links and files open in your normal apps, unguarded** (through the desktop portal).
-  Web links, folders and file types with a single handler open without a chooser;
-  that includes other agents' URL schemes (`codex://`, `kiro://`, `grokbot://`), which
-  start those agents unguarded.
-- **Desktop audio:** Desktop can use the microphone (PipeWire/Pulse) for voice input.
-- **Attachments from outside the work areas** (Downloads, Documents, ...) can't be read
-  by Desktop even when picked in the file chooser; copy them into `~/src` first.
+| | |
+| --- | --- |
+| [`apparmor/`](apparmor) | the profiles: one per agent, shared rules in `abstractions/` |
+| [`bin/`](bin) | launcher, policy compiler, setup with receipts, hand-off service |
+| [`agents/`](agents) | how each agent is started, as data |
+| [`console/`](console) | desktop console (PyQt6, Qt Quick) for state, refusals and policy |
+| [`tests/unit/`](tests/unit) | no root needed: `python3 -m pytest` |
+| [`tests/kernel/`](tests/kernel) | attacks on the real profiles; disposable machines only |
+| [`docs/`](docs) | [threat model](docs/threat-model.md), [decisions](docs/decisions), [reference](docs/reference.md), [console design](docs/console-design.md) |
+
+Parts of two profiles are adapted from
+[roddhjav/apparmor.d](https://github.com/roddhjav/apparmor.d) (GPL-2.0-only); see
+[THIRD_PARTY.md](THIRD_PARTY.md).
