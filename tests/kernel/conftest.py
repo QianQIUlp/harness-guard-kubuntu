@@ -27,6 +27,7 @@ def pytest_configure(config):
     if os.environ.get('HARNESS_GUARD_DISPOSABLE') != '1':
         pytest.exit('tests/kernel overwrites credentials and agents: only on a disposable machine, '
                     'after tests/kernel/provision.sh', returncode=2)
+    config.addinivalue_line('markers', 'threat(id): the row of docs/threat-model.md that this test is evidence for')
 
 
 def sh(script, check=True):
