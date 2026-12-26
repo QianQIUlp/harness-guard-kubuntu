@@ -42,7 +42,7 @@ ATTACH = {'claude-code': (f'{HOME}/.local/share/claude/versions/*', ('claude-cod
           'antigravity': ('/opt/antigravity/antigravity', ('antigravity',))}
 
 ACCESS = {'r': 'r', 'rx': 'rmix', 'rw': 'rwk', 'rwx': 'rwkmix'}
-DENIABLE = 'rwklmx'  # deny rules take a bare x
+DENIABLE = 'rwklmx'  # what a deny rule can take away; it takes x without the i
 # Only these hold the owner's files; write grants elsewhere are refused.
 OWNED = (f'{HOME}/', f'/run/media/{USER}/', f'/media/{USER}/')
 # Unguarded programs run or read config from these, so no agent may write them.
@@ -138,7 +138,7 @@ def narrowing(entries):
     renaming one gives the denied files a name that no rule denies. That takes only the
     folder itself; files can still be created in it. See docs/decisions/0001-narrowing-access.md.
     """
-    granted = {path: set(ACCESS.get(access, '')) - {'i'} for path, access in entries.items()}
+    granted = {path: set(ACCESS.get(access, '')) for path, access in entries.items()}
     withheld, denied, errors = {}, {}, []
     for path in sorted(entries, key=len):  # an entry comes after the ones that contain it
         around = [p for p in withheld if covers(p, path)]

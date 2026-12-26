@@ -186,13 +186,11 @@ def test_read_only_file_inside_a_work_area(claude, stopped, attack, effect):
     stopped(claude, PROD_FILE, attack, effect)
 
 
-def test_no_execute_inside_a_work_area(claude, stopped):
-    """rwx -> rw: nothing runs in place, also not after renaming the folder; writing still works."""
-    data = [('group/proj/prod/', 'rw')]
-    stopped(claude, data, 'BASE/group/proj/prod/tool')
-    stopped(claude, data, 'mv BASE/group/proj/prod BASE/x && BASE/x/tool')
-    result = claude.run(f'echo more >> {BASE}/group/proj/prod/conf && rm {BASE}/group/proj/prod/tool')
-    assert result.returncode == 0, result.stderr
+@pytest.mark.parametrize('attack', ['BASE/group/proj/prod/tool', 'mv BASE/group/proj/prod BASE/x && BASE/x/tool'],
+                         ids=['in place', 'after renaming the folder'])
+def test_no_execute_inside_a_work_area(claude, stopped, attack):
+    """rwx -> rw. It may still copy the file out and run the copy: this is no protection against intent."""
+    stopped(claude, [('group/proj/prod/', 'rw')], attack)
 
 
 def test_what_a_narrower_entry_leaves_still_works(claude, narrow):
@@ -203,6 +201,8 @@ def test_what_a_narrower_entry_leaves_still_works(claude, narrow):
     narrow({claude.id: [('group/proj/prod/', 'rx')]})
     assert claude.run(f'{BASE}/group/proj/prod/tool').returncode == 0
     assert claude.run(f'echo more >> {BASE}/group/proj/prod/conf').returncode != 0
+    narrow({claude.id: [('group/proj/prod/', 'rw')]})
+    assert claude.run(f'echo more >> {BASE}/group/proj/prod/conf && rm {BASE}/group/proj/prod/tool').returncode == 0
 
 
 WORK = '''set -e
