@@ -138,6 +138,8 @@ the policy format, updates, and how each agent is handled.
 | [`tests/kernel/`](tests/kernel) | attacks on the real profiles; disposable machines only |
 | [`docs/`](docs) | [threat model](docs/threat-model.md), [decisions](docs/decisions), [reference](docs/reference.md), [console design](docs/console-design.md) |
 
-Parts of two profiles are adapted from
-[roddhjav/apparmor.d](https://github.com/roddhjav/apparmor.d) (GPL-2.0-only); see
-[THIRD_PARTY.md](THIRD_PARTY.md).
+## Licence
+
+[MIT](LICENSE), except for two files under `apparmor/` with parts adapted from
+[roddhjav/apparmor.d](https://github.com/roddhjav/apparmor.d), which are GPL-2.0-only:
+see [THIRD_PARTY.md](THIRD_PARTY.md).
