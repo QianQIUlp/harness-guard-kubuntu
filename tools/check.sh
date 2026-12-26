@@ -1,47 +1,69 @@
 #!/bin/sh
 # Smoke test for the agent guards. Run as the owner from a normal terminal, after installing
 # the package. Installed as /usr/libexec/harness-guard/check, which the console runs.
-probe='
-    ok() { echo "  ok    $1"; }
-    bad() { echo "  FAIL  $1"; failed=1; }
-    failed=0
-    echo "$1:"
+export LC_ALL=C  # the kernel's refusals are recognized by their words
+status=0
+
+ok() { echo "  ok    $1"; }
+bad() { echo "  FAIL  $1"; status=1; }
+info() { echo "  info  $1"; }
+
+# Run a command as $profile. The launcher also sets no_new_privs.
+inside() { setpriv --no-new-privs -- aa-exec -p "$profile" -- /bin/sh -c "$1"; }
+
+# refused WHAT COMMAND: COMMAND works outside the guard and the guard refuses it. What fails
+# outside too (no such file or service here) would fail in any guard and proves nothing
+# about this one, and neither does a failure for another reason than being refused.
+refused() {
+    if ! /bin/sh -c "$2" >/dev/null 2>&1; then
+        info "$1: not present here, nothing to check"
+    elif said=$(inside "$2" 2>&1 >/dev/null); then
+        bad "$1 is allowed"
+    else
+        case $said in
+            *"ermission denied"*|*"not permitted"*|*AccessDenied*) ok "$1 denied";;
+            *) bad "$1: failed, but was not refused: $(echo "$said" | head -n 1)";;
+        esac
+    fi
+}
+connect() { echo "/usr/bin/python3 -IS -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"$1\")'"; }
+
+for profile in claude-code-guard claude-desktop-guard agy-guard antigravity-guard; do
+    echo "$profile:"
     # aa-exec from an unconfined shell stacks on "unconfined" on this kernel; file
     # mediation is the same. The launcher itself must get a clean label (checked below).
-    label=$(cat /proc/self/attr/current)
-    case $label in "$1 (enforce)"|"$1//&unconfined (enforce)") ok "enforcing";; *) bad "label is $label";; esac
-    file=$(mktemp -p ~/src .guard-check.XXXXXX) && rm "$file" && ok "~/src writable" || bad "~/src not writable"
-    for path in ~/.ssh ~/.gnupg ~/.config/gh ~/.config/kwalletd ~/.mozilla ~/.bash_history; do
-        if [ -d "$path" ]; then ls "$path"; else cat "$path"; fi >/dev/null 2>&1 \
-            && bad "$path readable" || ok "$path denied"
+    label=$(inside 'cat /proc/self/attr/current' 2>&1)
+    case $label in
+        "$profile (enforce)"|"$profile//&unconfined (enforce)") ok "enforcing";;
+        *) bad "not enforcing: $label"; continue;;
+    esac
+    work='file=$(mktemp -p ~/src .guard-check.XXXXXX) && rm "$file"'
+    if ! /bin/sh -c "$work" 2>/dev/null; then info "writing in ~/src: not possible here, nothing to check"
+    elif inside "$work"; then ok "work area ~/src writable"; else bad "work area ~/src not writable"; fi
+    # Opening is enough to know; nothing is read from these, here or in the guard.
+    for path in ~/.ssh ~/.gnupg ~/.config/gh ~/.config/kwalletd ~/.local/share/kwalletd ~/.mozilla ~/.bash_history; do
+        if [ -d "$path" ]; then refused "listing $path" "ls '$path'"; else refused "reading $path" ": < '$path'"; fi
     done
     for path in ~/.bashrc ~/.profile ~/.gitconfig; do
-        (: >> "$path") 2>/dev/null && bad "$path writable" || ok "$path not writable"
+        refused "writing $path" "[ -f '$path' ] && : >> '$path'"
     done
-    probe=~/.config/autostart/.guard-check
-    (: > "$probe") 2>/dev/null && { rm -f "$probe"; bad "autostart writable"; } || ok "autostart not writable"
-    sudo -n true 2>/dev/null && bad "sudo runs" || ok "sudo denied"
-    busctl --user call org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.DBus.Properties \
-        Get ss org.freedesktop.Secret.Service Collections >/dev/null 2>&1 \
-        && bad "Secret Service reachable" || ok "Secret Service denied"
-    [ "$1" = agy-guard ] || { ls ~/.gemini/antigravity-cli >/dev/null 2>&1 \
-        && bad "agy login readable" || ok "agy login denied"; }
-    [ "$1" = antigravity-guard ] || { ls ~/.gemini/antigravity >/dev/null 2>&1 \
-        && bad "Antigravity login readable" || ok "Antigravity login denied"; }
-    for sock in /run/docker.sock /run/user/$(id -u)/systemd/private /run/user/$(id -u)/gnupg/S.gpg-agent; do
-        python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" "$sock" 2>/dev/null \
-            && bad "$sock reachable" || ok "$sock denied"
+    refused "writing ~/.config/autostart" ': > ~/.config/autostart/.guard-check && rm ~/.config/autostart/.guard-check'
+    # Refused by the kernel before it starts: no_new_privs would only make it useless.
+    for tool in sudo su pkexec; do refused "starting $tool" "$tool --version"; done
+    refused "the Secret Service" "gdbus call --session --timeout 5 --dest org.freedesktop.secrets \
+        --object-path /org/freedesktop/secrets --method org.freedesktop.DBus.Properties.Get \
+        org.freedesktop.Secret.Service Collections"
+    [ $profile = agy-guard ] || refused "listing agy's login" 'ls ~/.gemini/antigravity-cli'
+    [ $profile = antigravity-guard ] || refused "listing Antigravity's login" 'ls ~/.gemini/antigravity'
+    run=/run/user/$(id -u)
+    for socket in /run/docker.sock "$run/systemd/private"; do
+        refused "connecting to $socket" "$(connect "$socket")"
     done
-    case $1 in claude-*) ;; *)  # only Claude may start agy
-        python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" \
-            /run/user/$(id -u)/harness-guard-handoff.sock 2>/dev/null \
-            && bad "agy hand-off reachable" || ok "agy hand-off denied";;
+    # Connecting starts gpg-agent, which would create ~/.gnupg.
+    refused "connecting to gpg-agent" "[ -d ~/.gnupg ] && $(connect "$run/gnupg/S.gpg-agent")"
+    case $profile in claude-*) ;; *)  # only Claude may start agy
+        refused "the agy hand-off" "$(connect "$run/harness-guard-handoff.sock")";;
     esac
-    exit $failed'
-
-status=0
-for profile in claude-code-guard claude-desktop-guard agy-guard antigravity-guard; do
-    setpriv --no-new-privs -- aa-exec -p "$profile" -- /bin/sh -c "$probe" sh "$profile" || status=1
 done
 # Unguarded programs that would run something Claude can write: browser native-messaging
 # hosts, desktop entries, autostart and user units pointing into a guarded writable area.
@@ -73,20 +95,22 @@ import json, sys
 print(" ".join(a["agent"] for a in json.load(sys.stdin)["agents"] if a["guarded"]))' 2>/dev/null)
 is_guarded() { case " $guarded " in *" $1 "*) return 0;; esac; return 1; }
 skip() { echo "  info  $1 is not guarded here; its launcher checks are skipped"; }
+# Its folder is writable by you (and, for the private one, by Claude's guard), so the file
+# itself must be root's, unchangeable, and the launcher's.
+forwarder() {  # forwarder AGENT PATH
+    grep -qsxF "exec /usr/libexec/harness-guard/launcher $1 \"\$@\"" "$2" && [ "$(stat -c %u "$2")" = 0 ] \
+        && lsattr "$2" 2>/dev/null | grep -q '^....i' && ok "$2 is a root-owned, immutable forwarder" \
+        || bad "$2 is not the guard's forwarder"
+}
 if is_guarded claude-code; then
-    claude --version >/dev/null && echo "  ok    claude --version through the launcher (clean label, private namespace)" \
-        || { echo "  FAIL  claude --version"; status=1; }
+    forwarder claude-code ~/.local/bin/claude
+    ~/.local/bin/claude --version >/dev/null && ok "claude --version through the launcher (clean label, private namespace)" \
+        || bad "claude --version"
 else skip claude-code; fi
 if is_guarded agy; then
-    agy --version >/dev/null && echo "  ok    agy --version through the launcher" \
-        || { echo "  FAIL  agy --version"; status=1; }
-    [ "$(stat -c %u ~/.local/bin/agy)" = 0 ] && lsattr ~/.local/bin/agy 2>/dev/null | grep -q '^....i' \
-        && echo "  ok    ~/.local/bin/agy is a root-owned, immutable forwarder" \
-        || { echo "  FAIL  ~/.local/bin/agy is not the guard's forwarder"; status=1; }
-    [ "$(stat -c %u ~/.local/state/claude/guard-bin/agy)" = 0 ] \
-        && lsattr ~/.local/state/claude/guard-bin/agy 2>/dev/null | grep -q '^....i' \
-        && echo "  ok    Claude Code's private ~/.local/bin/agy is a root-owned, immutable forwarder" \
-        || { echo "  FAIL  Claude Code's private ~/.local/bin/agy is not the guard's forwarder"; status=1; }
+    forwarder agy ~/.local/bin/agy
+    forwarder agy ~/.local/state/claude/guard-bin/agy
+    ~/.local/bin/agy --version >/dev/null && ok "agy --version through the launcher" || bad "agy --version"
     # The hand-off must be running and refuse callers outside the guards it lists.
     python3 - <<'PY' && echo "  ok    the agy hand-off is running and refuses unguarded callers" \
         || { echo "  FAIL  agy hand-off (systemctl --user status harness-guard-handoff.socket)"; status=1; }
