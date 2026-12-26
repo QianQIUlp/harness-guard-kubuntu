@@ -1,0 +1,20 @@
+# Lintian errors that are deliberate; CI fails on any other (.github/workflows/ci.yml).
+
+# The profiles and agent specs in /etc are the package's: an upgrade must replace them, never ask
+# whether to keep an old boundary. The owner's choices are in policy.toml and owner.toml, which the
+# package only creates.
+file-in-etc-not-marked-as-conffile
+
+# Whether claude-desktop is diverted is the owner's choice (harness-guard-setup guard, release), so
+# it is a local diversion with a receipt. The one in postinst removes the diversion of versions
+# before 0.7.
+package-uses-local-diversion
+
+# Every commit is a version of its own (tools/build-deb.sh); the history is in git.
+no-changelog
+
+# bash is essential, so naming it adds nothing; it is named because the console runs it.
+depends-on-essential-package-without-using-version
+
+# Depends is folded over several lines to be read; dpkg and apt take it as one.
+multiline-field
