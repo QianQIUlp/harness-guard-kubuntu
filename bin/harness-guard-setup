@@ -45,6 +45,7 @@ VAR = Path('/var/lib/harness-guard')
 RECEIPTS = VAR / 'receipts'
 RELEASED = VAR / 'released'
 LAUNCHER = '/usr/libexec/harness-guard/launcher'
+TUNABLES = Path('/etc/apparmor.d/tunables/harness-guard')
 APPLY = '/usr/sbin/harness-guard-apply'
 UNIT = 'harness-guard-handoff.socket'
 MAX_INLINE = 1 << 20  # originals larger than this are moved aside, never copied
@@ -614,7 +615,20 @@ def replaced(item):
             and not (os.path.lexists(item['path']) and ours(item)))
 
 
-def status(as_json):
+def attached(agent):
+    """The agent's vendor binary is confined wherever it is started from, also while the
+    agent is released (see ATTACH in harness-guard-apply)."""
+    name = f'@{{HG_ATTACH_{agent.upper().replace("-", "_")}}}='
+    try:
+        lines = TUNABLES.read_text().splitlines()
+    except OSError:
+        return False
+    return any(line.startswith(name) and '/harness-guard/released/' not in line for line in lines)
+
+
+def survey():
+    """Per agent: what is installed, guarded and recorded, and the gap that guarding only
+    some of the agents that share settings leaves (docs/decisions/0002-partial-guarding.md)."""
     out = []
     for agent, spec in agents().items():
         path = receipt_path(agent)
@@ -625,7 +639,19 @@ def status(as_json):
                     'released': RELEASED.joinpath(agent).exists(),
                     'replaced': [i['path'] for i in receipt['items'] if replaced(i)] if complete else [],
                     'created': receipt and receipt['created'], 'package': receipt and receipt.get('package', ''),
-                    'items': [summary(i) for i in receipt['items']] if receipt else []})
+                    'items': [summary(i) for i in receipt['items']] if receipt else [],
+                    'shares': spec.get('shares', ''), 'warning': ''})
+    for a in out:
+        guarded = [b['agent'] for b in out if b['guarded'] and b['shares'] and b['shares'] == a['shares']]
+        if guarded and a['present'] and not a['guarded'] and not attached(a['agent']):
+            names = ' and '.join(guarded)
+            a['warning'] = (f'{a["agent"]} is not guarded but shares {a["shares"]} with {names}: what {names} sets up '
+                            f'there to be run (MCP servers, plugins, skills), {a["agent"]} runs outside every guard')
+    return out
+
+
+def status(as_json):
+    out = survey()
     if as_json:
         print(json.dumps({'package': package_version(), 'agents': out}))
         return 0
@@ -649,6 +675,8 @@ def status(as_json):
         else:
             print(f'  FAIL  {a["agent"]}: installed but not guarded (no receipt)')
             failed = 1
+        if a['warning']:  # the owner's choice, so no failure, but never silent
+            print(f'  warn  {a["warning"]}')
     return failed
 
 
@@ -707,6 +735,9 @@ def change(command, target):
         except SetupError as error:
             failed.append(error)
             print(f'harness-guard-setup: {error}', file=sys.stderr)
+    for a in survey():
+        if a['warning'] and (every or a['shares'] == specs[target].get('shares')):
+            print(f'  warn  {a["warning"]}')
     return 1 if failed else 0
 
 

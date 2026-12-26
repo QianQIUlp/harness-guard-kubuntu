@@ -459,6 +459,7 @@ class Guard(QObject):
         *lines, self._check_buffer = (self._check_buffer + chunk).split('\n')
         for line in lines:
             kind = ('ok' if line.startswith('  ok ') else 'fail' if line.startswith('  FAIL ')
+                    else 'warn' if line.startswith('  warn ')
                     else 'head' if line and not line.startswith(' ') else 'info')
             self._check.append({'kind': kind, 'text': line.strip()})
         if lines:

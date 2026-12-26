@@ -6,6 +6,9 @@ entry = "/usr/local/bin/antigravity"
 # The console shows the first version number this prints (run as the owner).
 version = ["/usr/bin/grep", "-m1", "\"version\"", "/opt/antigravity/resources/app/package.json"]
 profile = "antigravity-guard"
+# The agy CLI also runs what is set up here (MCP servers, plugins, skills), so
+# harness-guard-setup warns when only one of the two is guarded.
+shares = "~/.gemini/config"
 exec = "/opt/antigravity/antigravity"
 # The app's cookies use a built-in key instead of KWallet, which the guard denies.
 args = ["--ozone-platform=wayland", "--disable-dev-shm-usage", "--password-store=basic"]

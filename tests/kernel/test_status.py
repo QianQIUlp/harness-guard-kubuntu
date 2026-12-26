@@ -205,7 +205,7 @@ def released(agent):
     return fixture
 
 
-agy_released = released(AGY)
+agy_released, desktop_released, claude_released = released(AGY), released(DESKTOP), released(CLAUDE)
 LABEL = '/bin/sh -c "cat /proc/self/attr/current"'
 
 
@@ -241,3 +241,28 @@ def test_killed_while_guarding_is_reported(agy_released):
     sh(f'sudo {SETUP} guard agy')
     assert '  ok    agy: guarded since' in sh(f'{SETUP} status').stdout
     assert sh(f'{AGY.entry} {LABEL}').stdout == f'{AGY.profile} (enforce)\n'
+
+
+# Guarding only some of the agents that share settings (docs/decisions/0002-partial-guarding.md)
+
+def test_the_gap_between_a_guarded_and_a_released_agent(desktop_released):
+    """The premises of the warning: the guarded one writes the settings that the released one
+    reads, and the released one runs in no guard."""
+    try:
+        written = CLAUDE.run('mkdir -p ~/.claude && echo "{}" > ~/.claude/hg-test.json')
+        assert written.returncode == 0, written.stderr
+        assert sh(f'{DESKTOP.entry} /bin/sh -c "cat ~/.claude/hg-test.json /proc/self/attr/current"').stdout \
+            == '{}\nunconfined\n'
+    finally:
+        sh('rm -f ~/.claude/hg-test.json')
+    status = sh(f'{SETUP} status')  # exit status 0: releasing an agent is the owner's choice
+    assert '  warn  claude-desktop is not guarded but shares ~/.claude with claude-code: ' in status.stdout
+    assert '  warn  claude-desktop is not guarded' in sh(CHECK, check=False).stdout
+
+
+def test_a_released_claude_code_stays_confined_next_to_a_guarded_desktop(claude_released):
+    """So there is no gap in this direction, and no warning."""
+    assert sh(f'{CLAUDE.entry} {LABEL}').stdout == f'{CLAUDE.profile} (enforce)\n'
+    status = sh(f'{SETUP} status').stdout
+    assert '  info  claude-code: installed, released by you' in status
+    assert 'claude-code is not guarded but' not in status

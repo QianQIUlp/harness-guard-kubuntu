@@ -167,6 +167,17 @@ Item {
                             onClicked: guard.setupAgent(release ? "release" : "guard", receipt.modelData.agent)
                         }
                     }
+                    Text {  // unguarded, next to a guarded agent that can write its settings
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: receipt.modelData.warning || ""
+                        color: Theme.ink
+                        font.family: Theme.serif
+                        font.italic: true
+                        font.pixelSize: 14
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                    }
                     Repeater {
                         model: receipt.open ? receipt.modelData.items : []
                         delegate: Text {

@@ -5,6 +5,9 @@ entry = "/usr/lib/claude-desktop/claude-desktop"
 # The console shows the first version number this prints (run as the owner).
 version = ["/usr/bin/dpkg-query", "-Wf", "${Version}", "claude-desktop"]
 profile = "claude-desktop-guard"
+# Claude Code also runs what is set up here and in ~/.claude.json (hooks, MCP servers,
+# plugins, skills), so harness-guard-setup warns when only one of the two is guarded.
+shares = "~/.claude"
 exec = "/usr/lib/claude-desktop/claude-desktop.real"
 args = ["--ozone-platform=wayland", "--disable-dev-shm-usage", "--password-store=kwallet6"]
 cache = "~/.cache/claude-guard"
