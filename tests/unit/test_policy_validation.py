@@ -99,3 +99,10 @@ def test_a_misspelled_table_is_not_dropped(load):
 ])
 def test_a_section_must_be_a_table(load, text, problem):
     assert load(text) == [problem]
+
+
+@pytest.mark.parametrize('value', ['"yes"', '"false"', '1', '0', '[]', '{}'])
+def test_github_token_is_true_or_false(load, value):
+    """The launcher passes the token for true alone; anything else says something it will not do."""
+    assert load(f'[agents.agy]\ngithub_token = {value}')[0].startswith('agy: github_token must be true or false, not ')
+    assert load('[agents.agy]\ngithub_token = true') == load('[agents.agy]\ngithub_token = false') == []
