@@ -86,6 +86,9 @@
   # No login autostart: these would run outside the guard.
   audit deny @{HG_HOME}/.config/{autostart,systemd/user}/** wl,
   audit deny /run/{docker,containerd}.sock rw,
-  audit deny /usr/bin/{sudo,su,pkexec,newgrp,sg} x,
+  # AppArmor matches the file a symlink ends at: on Ubuntu 26.04 sudo is sudo-rs in
+  # /usr/lib/cargo/bin, or /usr/bin/sudo.ws. tests/kernel looks these up again on every run.
+  audit deny /usr/bin/{sudo,sudo.ws,su,pkexec,newgrp,sg} x,
+  audit deny /usr/lib/cargo/bin/{sudo,su} x,
   audit deny capability mac_admin,
   audit deny capability mac_override,

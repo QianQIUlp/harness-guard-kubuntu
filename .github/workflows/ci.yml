@@ -1,0 +1,87 @@
+name: CI
+on:
+  push:
+    branches: [main, 'qiu/**']
+  pull_request:
+    branches-ignore: ['qiu/**']  # stacked branches already run on push
+permissions:
+  contents: read
+concurrency:  # a newer push makes the older run pointless
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+# The jobs need nothing from each other and run side by side.
+jobs:
+  kernel:
+    name: Real kernel
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      HARNESS_GUARD_DISPOSABLE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install the package next to stand-in agents
+        run: tests/kernel/provision.sh
+      - name: Probe the guards
+        run: python3 -m pytest tests/kernel -p no:cacheprovider
+      - name: Refusals the kernel logged
+        if: always()
+        run: sudo journalctl -k -q --no-pager -g 'apparmor="DENIED".*profile="(claude-|agy-|antigravity-|harness-)' | tail -60
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: ruff
+        run: pipx run ruff==0.17.6 check --output-format=github
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          shellcheck install.sh tools/*.sh packaging/{pre,post}{inst,rm} bin/bwrap tests/kernel/provision.sh
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install what some of them need (without it they would be skipped)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends python3-pytest python3-gi gir1.2-glib-2.0 apparmor
+      - run: python3 -m pytest tests/unit
+
+  package:
+    name: Debian package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build
+        run: |
+          deb=$(SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) tools/build-deb.sh "$RUNNER_TEMP")
+          echo "deb=$deb" >> "$GITHUB_ENV"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+      - name: The same commit gives the same bytes
+        run: |
+          again=$(umask 077; SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) tools/build-deb.sh "$(mktemp -d)")
+          sha256sum "$deb" "$again"
+          cmp "$deb" "$again"
+      - name: Every file is root's, and nobody else can write it
+        run: |
+          dpkg-deb --contents "$deb" | awk '
+              $2 != "root/root" || $1 ~ /[sS]/ || $1 ~ /^[^l]....w/ || $1 ~ /^[^l].......w/ { print; bad = 1 }
+              END { exit bad || NR < 40 }'
+      - name: lintian
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends lintian
+          lintian --version
+          lintian --fail-on error --suppress-tags-from-file packaging/lintian-accepted "$deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: harness-guard-deb
+          path: ${{ env.deb }}
+          if-no-files-found: error

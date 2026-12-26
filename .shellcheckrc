@@ -1,0 +1,4 @@
+# SC2015: in tools/check.sh, `test && ok || bad` is the form of a check. ok only prints.
+# SC2016: its probe is one quoted script that another shell runs inside each guard.
+# SC2012: packaging/postinst sorts Claude's version numbers with ls -v, which find cannot.
+disable=SC2015,SC2016,SC2012

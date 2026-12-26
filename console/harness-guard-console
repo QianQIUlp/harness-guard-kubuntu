@@ -35,7 +35,7 @@ for var in ('QML_IMPORT_PATH', 'QML2_IMPORT_PATH', 'QT_PLUGIN_PATH'):
 
 from PyQt6.QtCore import (QObject, QProcess, QTimer, QUrl, Qt, pyqtProperty, pyqtSignal,
                           pyqtSlot)
-from PyQt6.QtGui import QAction, QGuiApplication, QIcon
+from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtQml import QQmlApplicationEngine
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
