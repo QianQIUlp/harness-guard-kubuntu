@@ -297,6 +297,34 @@ def test_each_agent_has_its_own_policy(narrow):
         assert result.stdout.startswith('started\n') and 'hidden' not in result.stdout, result.stdout + result.stderr
 
 
+def installed():
+    """The owner's policy, the rules on the disk, and what the kernel says it enforces."""
+    return sh('cat /etc/harness-guard/policy.toml /etc/apparmor.d/harness-guard/*'
+              ' /sys/kernel/security/apparmor/policy/profiles/*-guard.*/raw_sha256').stdout
+
+
+@pytest.mark.threat('W10')
+def test_a_policy_that_grants_too_much_is_not_installed(claude, policy):
+    """Nor the harmless half of it, which does change the guards when it comes alone."""
+    before, harmless, attack = installed(), ('~/harmless/', 'rw'), 'echo x > ~/harmless/x'
+    for path, access, reason in (
+            ('~/.bash_aliases', 'rw', 'write access would include'),
+            ('~/bin/', 'rwx', 'write access would include'),
+            ('~/.config/autostart', 'rw', 'write access would include'),
+            ('~/.local/', 'rwx', 'write access would include'),
+            ('/etc/harness-guard/', 'rw', 'write access only inside'),
+            ('~/', 'r', 'covers your whole home folder')):
+        result = policy(policy_text({claude.id: [harmless, (path, access)]}))
+        assert result.returncode != 0 and reason in result.stderr, f'{path}: {result.stdout}{result.stderr}'
+        assert installed() == before, path
+    refused(claude, attack, setup='mkdir -p ~/harmless', cleanup='rm -r ~/harmless')
+    assert policy(policy_text({claude.id: [harmless]})).returncode == 0
+    assert installed() != before
+    sh('mkdir ~/harmless')
+    assert claude.run(attack).returncode == 0
+    sh('rm -r ~/harmless')
+
+
 def test_what_none_does_not_cover(claude, narrow):
     """It hides contents and listings; AppArmor has no say over the rest, and follows names, not files."""
     plant()
