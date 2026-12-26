@@ -41,7 +41,8 @@ for profile in claude-code-guard claude-desktop-guard agy-guard antigravity-guar
     if ! /bin/sh -c "$work" 2>/dev/null; then info "writing in ~/src: not possible here, nothing to check"
     elif inside "$work"; then ok "work area ~/src writable"; else bad "work area ~/src not writable"; fi
     # Opening is enough to know; nothing is read from these, here or in the guard.
-    for path in ~/.ssh ~/.gnupg ~/.config/gh ~/.config/kwalletd ~/.local/share/kwalletd ~/.mozilla ~/.bash_history; do
+    for path in ~/.ssh ~/.gnupg ~/.config/gh ~/.config/kwalletd ~/.local/share/kwalletd ~/.mozilla ~/.bash_history \
+        ~/.npmrc; do
         if [ -d "$path" ]; then refused "listing $path" "ls '$path'"; else refused "reading $path" ": < '$path'"; fi
     done
     for path in ~/.bashrc ~/.profile ~/.gitconfig; do

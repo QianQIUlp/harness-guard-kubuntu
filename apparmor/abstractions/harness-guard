@@ -33,9 +33,8 @@
   owner /dev/pts/[0-9]* rw,
 
   # Read-only shell setup and toolchains.
-  owner @{HG_HOME}/.{bashrc,bash_profile,bash_login,profile,bash_aliases,npmrc} r,
+  owner @{HG_HOME}/.{bashrc,bash_profile,bash_login,profile,bash_aliases} r,
   owner @{HG_HOME}/.grok/completions/bash/grok.bash r,
-  owner @{HG_HOME}/.config/pnpm/{,auth.ini} r,
   owner @{HG_HOME}/.nvm/ r,
   owner @{HG_HOME}/.nvm/{nvm.sh,bash_completion} r,
   owner @{HG_HOME}/.nvm/nvm-exec rix,
@@ -81,7 +80,10 @@
   audit deny /home/.ecryptfs/** rwklmx,
   audit deny @{HG_HOME}/.{ssh,gnupg,aws,azure,kube,docker,mozilla,password-store}/** rwklmx,
   audit deny @{HG_HOME}/.config/{git,gh,gcloud,kwalletd,windows-migration,google-chrome,chromium,BraveSoftware,clash*,Clash*,mihomo*,Mihomo*,clash-verge*}/** rwklmx,
-  audit deny @{HG_HOME}/.{gitconfig,git-credentials,bash_history} rwklmx,
+  audit deny @{HG_HOME}/.{gitconfig,git-credentials,bash_history,npmrc} rwklmx,
+  # Registry logins. npm and pnpm get settings of their own from the launcher, but pnpm may still
+  # look for these on every run, so that isn't logged.
+  deny @{HG_HOME}/.config/pnpm/{auth.ini,rc} rwklmx,
   audit deny @{HG_HOME}/.local/share/{kwalletd,keyrings}/** rwklmx,
   # No login autostart: these would run outside the guard.
   audit deny @{HG_HOME}/.config/{autostart,systemd/user}/** wl,

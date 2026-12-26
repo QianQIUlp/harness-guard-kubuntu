@@ -1,9 +1,10 @@
 """What every guarded start must look like, through the real entry points."""
 import os
 import pty
+import re
 
 import pytest
-from conftest import AGENTS, sh
+from conftest import AGENTS, HOME, sh
 
 
 def test_installed_check_passes():
@@ -44,6 +45,14 @@ def test_environment_is_an_allowlist(agent, monkeypatch):
     assert 'decoy' in sh('env').stdout
     inside = agent.run('env').stdout
     assert 'HOME=' in inside and 'decoy' not in inside
+
+
+def test_npm_settings_are_the_guards_own(agent):
+    """~/.npmrc is denied (test_documented_limits.py), so npm needs a file that it can write."""
+    path = agent.run('echo registry=https://registry.example/ > "$NPM_CONFIG_USERCONFIG" && '
+                     'grep -q example "$NPM_CONFIG_USERCONFIG" && rm "$NPM_CONFIG_USERCONFIG" && '
+                     'echo "$NPM_CONFIG_USERCONFIG"').stdout
+    assert re.fullmatch(rf'{HOME}/\.cache/[a-z-]+-guard/npmrc\n', path), path
 
 
 @pytest.mark.threat('G3')

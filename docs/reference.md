@@ -100,14 +100,15 @@ not is in the [threat model](threat-model.md).
 | `~/.agents/skills` | read and execute; from the policy |
 | `~/.claude*`; Desktop also `~/.config/Claude` | read/write (application state) |
 | `/usr/**`, every NVM Node (the default first in `PATH`), `~/.cargo/bin`, `~/.rustup` | read and execute, no writes |
-| Shell startup files, `~/.cargo/config.toml`, `~/.npmrc`, `~/.config/pnpm/auth.ini` | read only; the last two can hold a registry login ([open point](threat-model.md#open-points)) |
+| Shell startup files, `~/.cargo/config.toml` | read only |
 | Caches and temp | private: `~/.cache/claude-guard`, `/tmp/claude-<uid>` |
 | GitHub | the launcher passes `GH_TOKEN` (from `gh auth token`) if the policy says so; `gh` and git HTTPS use it |
+| npm and pnpm | your `~/.npmrc` is denied, because it can hold a login. Each guard has its own: `npm login` or `npm config set registry ...` once inside it. A project's `.npmrc` works as usual |
 | Network | unrestricted TCP/UDP |
 | Opening links and files | through the desktop portal, in your normal apps |
 | Desktop only: the session | Wayland, audio, notifications, tray, file-chooser/settings/shortcut portals; reads menu entries and GTK settings |
 | Desktop only: KWallet | open the wallet and `readPassword` ([limits](threat-model.md#accepted-limits)) |
-| **Denied** | the rest of `$HOME`, including `~/.ssh`, `~/.gnupg`, cloud/browser/proxy configs, `~/.config/gh`, `~/.gitconfig`, and shell history; writes to shell startup files, autostart and systemd user units; sudo/su/pkexec; Docker/containerd sockets; other D-Bus services (systemd, Secret Service, ...) |
+| **Denied** | the rest of `$HOME`, including `~/.ssh`, `~/.gnupg`, cloud/browser/proxy configs, `~/.config/gh`, `~/.gitconfig`, `~/.npmrc`, and shell history; writes to shell startup files, autostart and systemd user units; sudo/su/pkexec; Docker/containerd sockets; other D-Bus services (systemd, Secret Service, ...) |
 
 **agy** gets the same base rules and policy paths, plus its own state
 (`~/.gemini/config`, `~/.gemini/antigravity-cli`). It never reaches the keyring: the
