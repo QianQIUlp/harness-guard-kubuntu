@@ -296,13 +296,32 @@ def test_vendor_paths_are_attached_only_while_guarded(apply, machine, guarded, c
         '/opt/antigravity/antigravity' if antigravity else f'{released}/antigravity')
 
 
-def test_desktop_never_writes_a_claude_command_that_is_not_guarded(apply):
-    """Desktop's guard reaches the real ~/.local/bin; without a forwarder there, `claude` is the owner's own."""
-    text = (REPO / 'etc/policy.toml').read_text()
+@pytest.mark.parametrize('there, owner, denied', [
+    ('nothing', 0, True), ("the owner's own", os.getuid(), True), ('a link', 0, True), ("root's forwarder", 0, False),
+], ids=str)
+@pytest.mark.parametrize('receipt', [None, '{}', '{"complete": false}'], ids=str)
+def test_desktop_never_writes_a_claude_command_that_is_not_guarded(apply, machine, monkeypatch, there, owner, denied,
+                                                                   receipt):
+    """Desktop's guard reaches the real ~/.local/bin; without a forwarder there, `claude` is the
+    owner's own. A guard or release that stopped halfway leaves a receipt either way."""
+    entry = machine.home / '.local/bin/claude'
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.unlink(missing_ok=True)
+    if there == 'a link':
+        entry.symlink_to('/usr/bin/true')  # root's file, but whose link is it?
+    elif there != 'nothing':
+        entry.write_text('#!/bin/sh\n')
+    if receipt:
+        (apply.RECEIPTS / 'claude-code.json').write_text(receipt)
+    real = os.lstat
+
+    def lstat(path, **options):
+        found = real(path, **options)
+        return os.stat_result((*found[:4], owner, *found[5:])) if str(path) == str(entry) else found
+    monkeypatch.setattr(os, 'lstat', lstat)
     rule = 'audit deny @{HG_HOME}/.local/bin/claude{,.tmp.*} wl,'
-    assert [agent for agent, rules in apply.load(text)[0].items() if rule in rules] == ['claude-desktop']
-    (apply.RECEIPTS / 'claude-code.json').write_text('{}')
-    assert not [agent for agent, rules in apply.load(text)[0].items() if rule in rules]
+    rules = apply.load((REPO / 'etc/policy.toml').read_text())[0]
+    assert [agent for agent, text in rules.items() if rule in text] == (['claude-desktop'] if denied else [])
 
 
 def parse(apply, rules, folder):
@@ -374,7 +393,7 @@ def test_replace_installs_the_policy_that_was_reviewed(apply, as_root):
     assert '/new/' in (apply.OUT / 'agy').read_text()
     # Every profile is parsed with the new rules (-Q: without loading) before the first is loaded (-r).
     loads = ['-r' in command for command in apply.parsed]
-    assert loads == sorted(loads) and loads.count(False) == 4 and True in loads
+    assert loads == sorted(loads) and loads.count(False) == 5 and True in loads
 
 
 def replaces_nothing(apply, machine, attempt):
