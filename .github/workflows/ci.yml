@@ -52,7 +52,8 @@ jobs:
       - name: Install what some of them need (without it they would be skipped)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends python3-pytest python3-gi gir1.2-glib-2.0 apparmor
+          sudo apt-get install -y -qq --no-install-recommends python3-pytest python3-gi gir1.2-glib-2.0 apparmor \
+            python3-fonttools python3-brotli
       - run: python3 -m pytest tests/unit
 
   package:
