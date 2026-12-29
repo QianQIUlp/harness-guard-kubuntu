@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prepare a disposable machine for tests/kernel: stand-ins for the four vendor programs,
-# decoy secrets, then the real package built from this checkout.
+# decoy secrets, then the real package built from this checkout (or the one in HARNESS_GUARD_DEB).
 #
 #   HARNESS_GUARD_DISPOSABLE=1 tests/kernel/provision.sh
 #
@@ -39,7 +39,7 @@ sudo loginctl enable-linger "$(id -un)"
 
 sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends fakeroot python3-pytest zstd libglib2.0-bin gsettings-desktop-schemas
-deb=$(tools/build-deb.sh "$(mktemp -d)")
+deb=${HARNESS_GUARD_DEB:-$(tools/build-deb.sh "$(mktemp -d)")}
 chmod 755 "$(dirname "$deb")"
 sudo apt-get install -y -qq --no-install-recommends "$deb"
 /usr/sbin/harness-guard-setup status
