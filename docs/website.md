@@ -5,8 +5,10 @@ are served as they are. There is no build step and nothing is loaded from other 
 
 ## Deploy to Cloudflare Pages
 
-- **From the repository:** connect it, leave the build command empty and set the build output
-  directory to `site`.
+- **From the repository:** connect it, leave the build command empty, set the build output
+  directory to `site`, and add the environment variable `SKIP_DEPENDENCY_INSTALL` = `1`. Without
+  the variable Cloudflare finds `pyproject.toml`, which only holds tool settings here, runs
+  `pip install .` and fails.
 - **From this machine:** `npx wrangler pages deploy site`, or drag the folder into the dashboard.
 
 `_headers` sets a content security policy that allows only the site's own files, so scripts that
