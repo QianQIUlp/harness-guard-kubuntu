@@ -1,10 +1,11 @@
 #!/bin/sh
-# Install an older release with provision.sh, make the choices an owner makes, then install
+# Install 0.7.1 with provision.sh, make the choices an owner makes, then install
 # the package built from this checkout over it. Only for a disposable machine:
 #
-#   HARNESS_GUARD_DISPOSABLE=1 tests/kernel/upgrade.sh OLD.deb
+#   HARNESS_GUARD_DISPOSABLE=1 tests/kernel/upgrade.sh harness-guard_0.7.1_all.deb
 #
-# It leaves the machine as provision.sh does, so that tests/kernel can run on it.
+# It leaves the machine as provision.sh does, so that tests/kernel can run on it. To start from
+# 0.8.0 or later, the step with a policy that only the old release takes needs another entry.
 set -eu
 old=$(realpath "$1")
 cd "$(dirname "$0")/../.."
