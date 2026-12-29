@@ -136,10 +136,11 @@ the policy format, updates, and how each agent is handled.
 | [`console/`](console) | desktop console (PyQt6, Qt Quick) for state, refusals and policy |
 | [`tests/unit/`](tests/unit) | no root needed: `python3 -m pytest` |
 | [`tests/kernel/`](tests/kernel) | attacks on the real profiles; disposable machines only |
+| [`site/`](site) | the website: static files, no build step ([how it is deployed](docs/website.md)) |
 | [`docs/`](docs) | [threat model](docs/threat-model.md), [decisions](docs/decisions), [reference](docs/reference.md), [console design](docs/console-design.md) |
 
 ## Licence
 
 [MIT](LICENSE), except for two files under `apparmor/` with parts adapted from
-[roddhjav/apparmor.d](https://github.com/roddhjav/apparmor.d), which are GPL-2.0-only:
-see [THIRD_PARTY.md](THIRD_PARTY.md).
+[roddhjav/apparmor.d](https://github.com/roddhjav/apparmor.d), which are GPL-2.0-only,
+and the website's fonts, which are OFL-1.1: see [THIRD_PARTY.md](THIRD_PARTY.md).
