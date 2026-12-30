@@ -36,7 +36,7 @@ def test_the_languages_have_the_same_structure():
 
 def test_the_languages_show_the_same_commands_rules_and_links():
     def exact(page):
-        text = re.sub(r'href="https://me\.qiu\.works/(en/)?"|href="/(zh/)?"', '', page.read_text())
+        text = re.sub(r'href="https://me\.qianqiulp\.com/(en/)?"|href="/(zh/)?"', '', page.read_text())
         return (re.findall(r'href="([^"]+)"', text), re.findall(r'<p class="cmd">(.*?)</p>', text, re.S),
                 re.findall(r'<div class="in">.*?<pre>(.*?)</pre>', text, re.S),
                 re.findall(r'<td>([\d.]+ .?s)</td>', text))
